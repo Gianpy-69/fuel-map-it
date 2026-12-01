@@ -620,6 +620,49 @@ const API = {
         };
     },
 
+    async reverseGeocode(lat, lon) {
+        const numLat = Number(lat);
+        const numLon = Number(lon);
+        const fallbackName = `${numLat.toFixed(4)}, ${numLon.toFixed(4)}`;
+
+        if (!Number.isFinite(numLat) || !Number.isFinite(numLon)) {
+            return { lat: numLat, lon: numLon, nome: fallbackName };
+        }
+
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 4000) : null;
+
+        try {
+            const params = new URLSearchParams({
+                format: 'jsonv2',
+                lat: String(numLat),
+                lon: String(numLon),
+                zoom: '16',
+                addressdetails: '1'
+            });
+            const response = await fetch(
+                `https://nominatim.openstreetmap.org/reverse?${params.toString()}`,
+                {
+                    headers: { Accept: 'application/json' },
+                    ...(controller ? { signal: controller.signal } : {})
+                }
+            );
+            if (!response.ok) {
+                return { lat: numLat, lon: numLon, nome: fallbackName };
+            }
+            const data = await response.json();
+            return {
+                lat: numLat,
+                lon: numLon,
+                nome: formatReverseAddress(data, numLat, numLon)
+            };
+        } catch {
+            return { lat: numLat, lon: numLon, nome: fallbackName };
+        } finally {
+            if (timeoutId !== null) clearTimeout(timeoutId);
+        }
+    },
+
     async getOsrmRoute(
         startLon,
         startLat,
@@ -924,6 +967,32 @@ const API = {
     }
 };
 
+function formatReverseAddress(data, lat, lon) {
+    const fallback = `${Number(lat).toFixed(4)}, ${Number(lon).toFixed(4)}`;
+    const addr = data && typeof data === 'object' ? (data.address || {}) : {};
+    const street =
+        addr.road ||
+        addr.pedestrian ||
+        addr.footway ||
+        addr.square ||
+        addr.hamlet ||
+        addr.suburb ||
+        '';
+    const house = addr.house_number ? ` ${addr.house_number}` : '';
+    const city =
+        addr.city ||
+        addr.town ||
+        addr.village ||
+        addr.municipality ||
+        addr.county ||
+        '';
+
+    if (street && city) return `${street}${house}, ${city}`;
+    if (city) return city;
+    if (data && typeof data.name === 'string' && data.name.trim()) return data.name.trim();
+    return fallback;
+}
+
 const NavigationHelper = {
     isValidPoint(point) {
         if (!point) return false;
@@ -1008,6 +1077,7 @@ if (typeof module !== 'undefined' && module.exports) {
         API,
         OfflineCache,
         NavigationHelper,
+        formatReverseAddress,
         normalizeSuggestionLabel,
         uniqueSearchSuggestions
     };

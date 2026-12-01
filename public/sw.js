@@ -1,7 +1,7 @@
 // ============================================
 // Service Worker — PWA Cache & Offline Shell
 // ============================================
-const CACHE_NAME = 'fuelmap-v40';
+const CACHE_NAME = 'fuelmap-v41';
 const STATIC_ASSETS = [
     '/',
     '/index.html',

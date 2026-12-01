@@ -373,6 +373,10 @@
                 <div class="route-input-group">
                     <span class="route-dot green">●</span>
                     <input type="text" id="routeStartInput" placeholder="Partenza (es. Posizione attuale o Roma)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="routeStartSuggestions" />
+                    <div class="route-field-actions">
+                        <button type="button" class="route-field-btn" id="btnRouteStartGps" title="Usa la mia posizione attuale" aria-label="Usa la mia posizione attuale">🎯</button>
+                        <button type="button" class="route-field-btn" id="btnRouteStartMap" title="Scegli partenza sulla mappa" aria-label="Scegli partenza sulla mappa">🗺️</button>
+                    </div>
                 </div>
                 <div id="routeStartSuggestions" class="search-suggestions route-search-suggestions hidden" role="listbox" aria-label="Suggerimenti per la partenza"></div>
             </div>
@@ -380,6 +384,10 @@
                 <div class="route-input-group">
                     <span class="route-dot red">📍</span>
                     <input type="text" id="routeDestInput" placeholder="Destinazione (es. Firenze, Milano...)" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="routeDestSuggestions" />
+                    <div class="route-field-actions">
+                        <button type="button" class="route-field-btn" id="btnRouteDestMap" title="Scegli destinazione sulla mappa" aria-label="Scegli destinazione sulla mappa">🗺️</button>
+                        <button type="button" class="route-field-btn" id="btnRouteSwap" title="Inverti partenza e destinazione" aria-label="Inverti partenza e destinazione">⇅</button>
+                    </div>
                 </div>
                 <div id="routeDestSuggestions" class="search-suggestions route-search-suggestions hidden" role="listbox" aria-label="Suggerimenti per la destinazione"></div>
             </div>
@@ -438,6 +446,12 @@
                 <span>✕ Rimuovi Percorso</span>
             </button>
         </div>
+    </div>
+
+    <!-- Banner Selezione Punto Percorso sulla Mappa -->
+    <div class="map-picker-banner hidden" id="mapPickerBanner" role="status" aria-live="polite">
+        <span id="mapPickerBannerText">📍 Tocca un punto sulla mappa</span>
+        <button type="button" class="btn-cancel-map-pick" id="btnCancelMapPick">Annulla</button>
     </div>
 
     <!-- Modal Distributori Preferiti -->

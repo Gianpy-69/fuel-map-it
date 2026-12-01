@@ -19,6 +19,9 @@ const FuelMap = {
 
     isSatellite: false,
     isDarkMode: false,
+    isPickingPoint: false,
+    pickCallback: null,
+    pickMapClickHandler: null,
 
     init() {
         // Mappa stradale vettoriale OpenFreeMap (dati OSM, resa con MapLibre).
@@ -83,6 +86,43 @@ const FuelMap = {
                 window.App.onMapMoved();
             }
         });
+    },
+
+    startPointPick(callback) {
+        this.cancelPointPick();
+        this.isPickingPoint = true;
+        this.pickCallback = callback;
+
+        const mapEl = document.getElementById('map');
+        if (mapEl) mapEl.classList.add('map-picking-mode');
+
+        if (this.map) {
+            this.pickMapClickHandler = (e) => {
+                if (e && e.latlng) {
+                    this.completePointPick(e.latlng.lat, e.latlng.lng);
+                }
+            };
+            this.map.on('click', this.pickMapClickHandler);
+        }
+    },
+
+    completePointPick(lat, lon) {
+        const cb = this.pickCallback;
+        this.cancelPointPick();
+        if (typeof cb === 'function') {
+            cb(lat, lon);
+        }
+    },
+
+    cancelPointPick() {
+        this.isPickingPoint = false;
+        this.pickCallback = null;
+        if (this.map && this.pickMapClickHandler) {
+            this.map.off('click', this.pickMapClickHandler);
+        }
+        this.pickMapClickHandler = null;
+        const mapEl = document.getElementById('map');
+        if (mapEl) mapEl.classList.remove('map-picking-mode');
     },
 
     getCenterAndRadius() {
@@ -180,6 +220,10 @@ const FuelMap = {
             const marker = L.marker([d.lat, d.lon], { icon });
 
             marker.on('click', () => {
+                if (this.isPickingPoint) {
+                    this.completePointPick(d.lat, d.lon);
+                    return;
+                }
                 App.openSheet(d, isCheapest);
             });
 

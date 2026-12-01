@@ -8,6 +8,7 @@ const path = require('node:path');
 const {
     OfflineCache,
     NavigationHelper,
+    formatReverseAddress,
     normalizeSuggestionLabel,
     uniqueSearchSuggestions
 } = require('../public/js/api.js');
@@ -162,4 +163,38 @@ test('UI Navigatore, Cron settimanale EV e Play Store Breve Descrizione <= 80 ch
     const shortDesc = shortMatch[1].trim();
     assert.ok(shortDesc.length > 0 && shortDesc.length <= 80, `Breve descrizione lunga ${shortDesc.length} (> 80)`);
     assert.ok(storeText.includes('colonnine'), 'Scheda Play Store deve includere le colonnine EV');
+});
+
+test('formatReverseAddress e controlli percorso GPS / Scegli su mappa / Inverti', () => {
+    assert.equal(
+        formatReverseAddress(
+            { address: { road: 'Via Toledo', house_number: '12', city: 'Napoli' } },
+            40.84,
+            14.25
+        ),
+        'Via Toledo 12, Napoli'
+    );
+    assert.equal(
+        formatReverseAddress({ address: { town: 'Caserta' } }, 41.07, 14.33),
+        'Caserta'
+    );
+    assert.equal(
+        formatReverseAddress(null, 41.90281, 12.49637),
+        '41.9028, 12.4964'
+    );
+
+    const indexHtml = fs.readFileSync(path.join(ROOT, 'public/index.html'), 'utf8');
+    for (const id of [
+        'btnRouteStartGps',
+        'btnRouteStartMap',
+        'btnRouteDestMap',
+        'btnRouteSwap',
+        'mapPickerBanner'
+    ]) {
+        assert.ok(indexHtml.includes(`id="${id}"`), `Manca #${id} in index.html`);
+    }
+
+    const mapJs = fs.readFileSync(path.join(ROOT, 'public/js/map.js'), 'utf8');
+    assert.ok(mapJs.includes('isPickingPoint'), 'Manca isPickingPoint in map.js');
+    assert.ok(mapJs.includes('startPointPick'), 'Manca startPointPick in map.js');
 });

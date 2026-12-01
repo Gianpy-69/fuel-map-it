@@ -1239,13 +1239,161 @@ const App = {
                 }
             });
 
+            const setRouteInputLocation = (input, { lat, lon, label }) => {
+                if (!input) return;
+                input.value = label;
+                input.dataset.selectedLocationValue = label;
+                input.dataset.selectedLocationTitle = label;
+                input.dataset.selectedLocationLat = String(lat);
+                input.dataset.selectedLocationLon = String(lon);
+            };
+
+            const btnRouteStartGps = document.getElementById('btnRouteStartGps');
+            const btnRouteStartMap = document.getElementById('btnRouteStartMap');
+            const btnRouteDestMap = document.getElementById('btnRouteDestMap');
+            const btnRouteSwap = document.getElementById('btnRouteSwap');
+            const mapPickerBanner = document.getElementById('mapPickerBanner');
+            const mapPickerBannerText = document.getElementById('mapPickerBannerText');
+            const btnCancelMapPick = document.getElementById('btnCancelMapPick');
+
+            const applyCurrentPositionToStart = (lat, lon) => {
+                setRouteInputLocation(startInput, {
+                    lat,
+                    lon,
+                    label: 'La mia posizione attuale'
+                });
+                hideRouteSuggestions();
+                this.showToast('📍 Partenza: posizione attuale');
+            };
+
+            if (btnRouteStartGps) {
+                btnRouteStartGps.addEventListener('click', () => {
+                    if (Number.isFinite(FuelMap.userLat) && Number.isFinite(FuelMap.userLon)) {
+                        applyCurrentPositionToStart(FuelMap.userLat, FuelMap.userLon);
+                        return;
+                    }
+                    if (!navigator.geolocation) {
+                        this.showToast('⚠️ GPS non disponibile: tocca 🗺️ per scegliere sulla mappa');
+                        return;
+                    }
+                    this.showToast('📡 Ricerca posizione GPS in corso...');
+                    navigator.geolocation.getCurrentPosition(
+                        (pos) => {
+                            const { latitude, longitude } = pos.coords;
+                            FuelMap.setUserPosition(latitude, longitude);
+                            applyCurrentPositionToStart(latitude, longitude);
+                        },
+                        () => {
+                            this.showToast('⚠️ GPS non attivo: usa 🗺️ per scegliere la partenza sulla mappa');
+                        },
+                        { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+                    );
+                });
+            }
+
+            const cancelMapPicking = ({ reopenModal = true } = {}) => {
+                FuelMap.cancelPointPick();
+                if (mapPickerBanner) mapPickerBanner.classList.add('hidden');
+                if (reopenModal) routeModal.classList.remove('hidden');
+            };
+
+            const beginMapPicking = (targetField) => {
+                const targetInput = targetField === 'start' ? startInput : destInput;
+                const labelText = targetField === 'start'
+                    ? '📍 Tocca la mappa per scegliere la Partenza'
+                    : '📍 Tocca la mappa per scegliere la Destinazione';
+
+                hideRouteSuggestions();
+                this.closeSheet();
+                routeModal.classList.add('hidden');
+
+                if (mapPickerBannerText) mapPickerBannerText.textContent = labelText;
+                if (mapPickerBanner) mapPickerBanner.classList.remove('hidden');
+
+                FuelMap.startPointPick(async (lat, lon) => {
+                    if (mapPickerBanner) mapPickerBanner.classList.add('hidden');
+                    const fallbackLabel = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+                    setRouteInputLocation(targetInput, { lat, lon, label: fallbackLabel });
+                    routeModal.classList.remove('hidden');
+
+                    const resolved = await API.reverseGeocode(lat, lon);
+                    if (targetInput.dataset.selectedLocationValue === fallbackLabel) {
+                        setRouteInputLocation(targetInput, {
+                            lat,
+                            lon,
+                            label: resolved?.nome || fallbackLabel
+                        });
+                    }
+                    this.showToast(`📍 ${targetField === 'start' ? 'Partenza' : 'Destinazione'} impostata`);
+                });
+            };
+
+            btnRouteStartMap?.addEventListener('click', () => beginMapPicking('start'));
+            btnRouteDestMap?.addEventListener('click', () => beginMapPicking('dest'));
+            btnCancelMapPick?.addEventListener('click', () => cancelMapPicking({ reopenModal: true }));
+
+            document.addEventListener('keydown', (e) => {
+                if (e.key === 'Escape' && FuelMap.isPickingPoint) {
+                    cancelMapPicking({ reopenModal: true });
+                }
+            });
+
+            btnRouteSwap?.addEventListener('click', () => {
+                hideRouteSuggestions();
+                if (
+                    startInput.value.toLowerCase().includes('posizione') &&
+                    !startInput.dataset.selectedLocationLat &&
+                    Number.isFinite(FuelMap.userLat) &&
+                    Number.isFinite(FuelMap.userLon)
+                ) {
+                    setRouteInputLocation(startInput, {
+                        lat: FuelMap.userLat,
+                        lon: FuelMap.userLon,
+                        label: 'La mia posizione attuale'
+                    });
+                }
+
+                const snapshotInput = (el) => ({
+                    value: el.value,
+                    selectedValue: el.dataset.selectedLocationValue,
+                    selectedTitle: el.dataset.selectedLocationTitle,
+                    selectedLat: el.dataset.selectedLocationLat,
+                    selectedLon: el.dataset.selectedLocationLon
+                });
+                const restoreSnapshot = (el, snap) => {
+                    el.value = snap.value || '';
+                    const keys = [
+                        ['selectedLocationValue', snap.selectedValue],
+                        ['selectedLocationTitle', snap.selectedTitle],
+                        ['selectedLocationLat', snap.selectedLat],
+                        ['selectedLocationLon', snap.selectedLon]
+                    ];
+                    for (const [k, v] of keys) {
+                        if (v !== undefined && v !== '') {
+                            el.dataset[k] = v;
+                        } else {
+                            delete el.dataset[k];
+                        }
+                    }
+                };
+
+                const sSnap = snapshotInput(startInput);
+                const dSnap = snapshotInput(destInput);
+                restoreSnapshot(startInput, dSnap);
+                restoreSnapshot(destInput, sSnap);
+            });
+
             btnOpenRoute.addEventListener('click', () => {
                 if (!routeModal.classList.contains('hidden')) hideRouteSuggestions();
                 routeModal.classList.toggle('hidden');
                 if (!routeModal.classList.contains('hidden')) {
                     this.syncFilterControls();
                     if (FuelMap.userLat && FuelMap.userLon && (!startInput.value || startInput.value.includes('posizione'))) {
-                        startInput.value = 'La mia posizione attuale';
+                        setRouteInputLocation(startInput, {
+                            lat: FuelMap.userLat,
+                            lon: FuelMap.userLon,
+                            label: 'La mia posizione attuale'
+                        });
                     }
                     destInput.focus();
                 }
