@@ -257,6 +257,22 @@
                 </select>
             </div>
 
+            <!-- Navigatore Predefinito -->
+            <div class="tool-item-card" id="toolRowDefaultNav">
+                <div class="tool-icon-wrap">🧭</div>
+                <div class="tool-text-wrap">
+                    <span class="tool-title">App di Navigazione</span>
+                    <span class="tool-sub">Dove aprire i percorsi</span>
+                </div>
+                <select id="selectDefaultNav" class="tool-compact-select">
+                    <option value="ask">🧭 Chiedi sempre</option>
+                    <option value="google_maps">🗺️ Google Maps</option>
+                    <option value="waze">🚗 Waze</option>
+                    <option value="geo">📱 Altra app</option>
+                    <option value="apple_maps">🍎 Apple Maps</option>
+                </select>
+            </div>
+
             <!-- Invia Feedback & Suggerimenti -->
             <button type="button" class="tool-item-card" id="btnToolFeedback">
                 <div class="tool-icon-wrap tool-feedback-icon">💬</div>
@@ -621,6 +637,46 @@
 
         <div class="sheet-footer">
             <p class="sheet-aggiornamento" id="sheetAggiornamento">—</p>
+        </div>
+    </div>
+
+    <!-- Modal Selettore Navigatore -->
+    <div class="nav-picker-overlay hidden" id="navPickerOverlay" role="dialog" aria-modal="true" aria-labelledby="navPickerTitle">
+        <div class="nav-picker-card">
+            <div class="nav-picker-header">
+                <div class="route-title-wrap">
+                    <span class="route-badge-icon">🧭</span>
+                    <h3 id="navPickerTitle">Scegli navigatore</h3>
+                </div>
+                <button type="button" class="btn-close-route" id="btnCloseNavPicker" title="Chiudi">✕</button>
+            </div>
+            <div class="nav-picker-summary hidden" id="navPickerStopsSummary"></div>
+            <div class="nav-picker-list">
+                <button type="button" class="nav-picker-btn nav-picker-btn-primary hidden" id="btnNavGoogleAll" data-provider="google_maps" data-mode="all_stops">
+                    <span class="nav-picker-btn-title">🗺️ Google Maps — Tutto il viaggio</span>
+                    <span class="nav-picker-btn-sub" id="lblNavGoogleAllSub">Tutte le soste in ordine fino a destinazione</span>
+                </button>
+                <button type="button" class="nav-picker-btn" id="btnNavGoogleSingle" data-provider="google_maps" data-mode="single_stop">
+                    <span class="nav-picker-btn-title">🗺️ Google Maps</span>
+                    <span class="nav-picker-btn-sub" id="lblNavGoogleSingleSub">Naviga verso questa stazione</span>
+                </button>
+                <button type="button" class="nav-picker-btn" id="btnNavWaze" data-provider="waze" data-mode="single_stop">
+                    <span class="nav-picker-btn-title">🚗 Waze</span>
+                    <span class="nav-picker-btn-sub" id="lblNavWazeSub">Avvia su Waze (1 tappa alla volta)</span>
+                </button>
+                <button type="button" class="nav-picker-btn" id="btnNavGeo" data-provider="geo" data-mode="single_stop">
+                    <span class="nav-picker-btn-title">📱 Altra app sul telefono</span>
+                    <span class="nav-picker-btn-sub">TomTom, Sygic, HERE, OsmAnd, Petal...</span>
+                </button>
+                <button type="button" class="nav-picker-btn" id="btnNavApple" data-provider="apple_maps" data-mode="single_stop">
+                    <span class="nav-picker-btn-title">🍎 Apple Maps</span>
+                    <span class="nav-picker-btn-sub">Per iPhone e iPad</span>
+                </button>
+            </div>
+            <label class="nav-picker-remember">
+                <input type="checkbox" id="chkRememberNavApp">
+                <span>Ricorda la mia scelta (cambiabile da Strumenti)</span>
+            </label>
         </div>
     </div>
 

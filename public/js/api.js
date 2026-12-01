@@ -924,13 +924,90 @@ const API = {
     }
 };
 
+const NavigationHelper = {
+    isValidPoint(point) {
+        if (!point) return false;
+        const lat = Number(point.lat);
+        const lon = Number(point.lon);
+        return Number.isFinite(lat) && Number.isFinite(lon);
+    },
+
+    collectRouteWaypoints(station, pitStops = [], routeMode = 'all_stops') {
+        const isAllStops = routeMode === 'all_stops' && Array.isArray(pitStops) && pitStops.length > 0;
+        if (!isAllStops) {
+            return this.isValidPoint(station) ? [station] : [];
+        }
+
+        const ordered = pitStops
+            .filter((p) => this.isValidPoint(p))
+            .slice()
+            .sort((a, b) => Number(a.progressioneKm ?? a.pitStopNumber ?? 0) - Number(b.progressioneKm ?? b.pitStopNumber ?? 0));
+
+        const seen = new Set();
+        const deduped = [];
+        for (const p of ordered) {
+            const key = `${Number(p.lat).toFixed(5)},${Number(p.lon).toFixed(5)}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            deduped.push(p);
+            if (deduped.length >= 9) break;
+        }
+
+        if (deduped.length === 0 && this.isValidPoint(station)) {
+            return [station];
+        }
+        return deduped;
+    },
+
+    buildNavigationUrl(provider, { station, routeStart = null, routeDest = null, pitStops = [], isRouteMode = false, routeMode = 'all_stops' } = {}) {
+        if (!this.isValidPoint(station)) return '#';
+
+        const lat = Number(station.lat);
+        const lon = Number(station.lon);
+        const label = String(station.nome || station.operatore || station.bandiera || 'Destinazione').trim();
+        const normalizedProvider = ['google_maps', 'waze', 'geo', 'apple_maps'].includes(provider)
+            ? provider
+            : 'google_maps';
+
+        if (normalizedProvider === 'waze') {
+            return `https://waze.com/ul?ll=${lat},${lon}&navigate=yes`;
+        }
+
+        if (normalizedProvider === 'apple_maps') {
+            return `https://maps.apple.com/?daddr=${lat},${lon}&dirflg=d`;
+        }
+
+        if (normalizedProvider === 'geo') {
+            return `geo:${lat},${lon}?q=${lat},${lon}(${encodeURIComponent(label)})`;
+        }
+
+        if (isRouteMode && this.isValidPoint(routeStart) && this.isValidPoint(routeDest)) {
+            const params = new URLSearchParams({
+                api: '1',
+                origin: `${Number(routeStart.lat)},${Number(routeStart.lon)}`,
+                destination: `${Number(routeDest.lat)},${Number(routeDest.lon)}`,
+                travelmode: 'driving'
+            });
+            const waypoints = this.collectRouteWaypoints(station, pitStops, routeMode);
+            if (waypoints.length > 0) {
+                params.set('waypoints', waypoints.map((w) => `${Number(w.lat)},${Number(w.lon)}`).join('|'));
+            }
+            return `https://www.google.com/maps/dir/?${params.toString()}`;
+        }
+
+        return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lon}&travelmode=driving`;
+    }
+};
+
 if (typeof window !== 'undefined') {
     window.API = API;
+    window.NavigationHelper = NavigationHelper;
 }
 if (typeof module !== 'undefined' && module.exports) {
     module.exports = {
         API,
         OfflineCache,
+        NavigationHelper,
         normalizeSuggestionLabel,
         uniqueSearchSuggestions
     };

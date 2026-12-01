@@ -405,6 +405,66 @@ const App = {
                 });
             }
 
+            // Navigatore Predefinito (Impostazioni)
+            const selDefNav = document.getElementById('selectDefaultNav');
+            if (selDefNav) {
+                const savedDefNav = localStorage.getItem('fuelmap_nav_app') || 'ask';
+                selDefNav.value = [...selDefNav.options].some(o => o.value === savedDefNav) ? savedDefNav : 'ask';
+                selDefNav.addEventListener('change', (e) => {
+                    const navApp = e.target.value || 'ask';
+                    localStorage.setItem('fuelmap_nav_app', navApp);
+                    const navLabels = {
+                        ask: 'Chiedi sempre',
+                        google_maps: 'Google Maps',
+                        waze: 'Waze',
+                        geo: 'Altra app',
+                        apple_maps: 'Apple Maps'
+                    };
+                    DynamicIsland.showStatus(`Navigatore: ${navLabels[navApp] || navApp}`, '🧭', 2500);
+                });
+            }
+
+            // Bottone Naviga nel Bottom Sheet + Selettore App di Navigazione
+            const btnNavigate = document.getElementById('btnNavigate');
+            if (btnNavigate) {
+                btnNavigate.addEventListener('click', (e) => {
+                    e.preventDefault();
+                    if (!this.currentDistributore) return;
+                    const savedNav = localStorage.getItem('fuelmap_nav_app') || 'ask';
+                    if (savedNav === 'ask') {
+                        this.openNavPicker();
+                    } else {
+                        this.launchNavigation(savedNav, { routeMode: 'all_stops' });
+                    }
+                });
+            }
+
+            const navPickerOverlay = document.getElementById('navPickerOverlay');
+            const btnCloseNavPicker = document.getElementById('btnCloseNavPicker');
+            if (navPickerOverlay) {
+                navPickerOverlay.addEventListener('click', (e) => {
+                    if (e.target === navPickerOverlay) {
+                        this.closeNavPicker();
+                    }
+                });
+                if (btnCloseNavPicker) {
+                    btnCloseNavPicker.addEventListener('click', () => this.closeNavPicker());
+                }
+                navPickerOverlay.querySelectorAll('.nav-picker-btn').forEach((btn) => {
+                    btn.addEventListener('click', () => {
+                        const provider = btn.dataset.provider || 'google_maps';
+                        const routeMode = btn.dataset.mode || 'single_stop';
+                        const chkRemember = document.getElementById('chkRememberNavApp');
+                        if (chkRemember && chkRemember.checked) {
+                            localStorage.setItem('fuelmap_nav_app', provider);
+                            if (selDefNav) selDefNav.value = provider;
+                        }
+                        this.closeNavPicker();
+                        this.launchNavigation(provider, { routeMode });
+                    });
+                });
+            }
+
             // Tasto Invia Feedback nel Pannello Strumenti
             const btnToolFeedback = document.getElementById('btnToolFeedback');
             const feedbackModal = document.getElementById('feedbackModalCard');
@@ -1993,14 +2053,23 @@ const App = {
         const conferme = d.conferme || 0;
         document.getElementById('sheetConferme').textContent = `${conferme} feedback`;
 
-        // Link navigatore turn-by-turn con gestione Tappa Waypoint
+        // Link navigatore turn-by-turn con gestione multi-tappa
         const navBtn = document.getElementById('btnNavigate');
         const navText = navBtn.querySelector('span');
-        if (this.isRouteModeActive && this.currentRouteStart && this.currentRouteDest) {
-            navBtn.href = `https://www.google.com/maps/dir/?api=1&origin=${this.currentRouteStart.lat},${this.currentRouteStart.lon}&destination=${this.currentRouteDest.lat},${this.currentRouteDest.lon}&waypoints=${d.lat},${d.lon}`;
+        const hasMultiStops = this.isRouteModeActive && Array.isArray(this.currentPitStops) && this.currentPitStops.length >= 2;
+        navBtn.href = NavigationHelper.buildNavigationUrl('google_maps', {
+            station: d,
+            routeStart: this.currentRouteStart,
+            routeDest: this.currentRouteDest,
+            pitStops: this.currentPitStops,
+            isRouteMode: this.isRouteModeActive,
+            routeMode: hasMultiStops ? 'all_stops' : 'single_stop'
+        });
+        if (hasMultiStops) {
+            if (navText) navText.textContent = `Naviga (${this.currentPitStops.length} Tappe)`;
+        } else if (this.isRouteModeActive && this.currentRouteStart && this.currentRouteDest) {
             if (navText) navText.textContent = 'Naviga con Tappa';
         } else {
-            navBtn.href = `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lon}`;
             if (navText) navText.textContent = 'Naviga';
         }
 
@@ -2115,6 +2184,98 @@ const App = {
         document.getElementById('bottomSheet').classList.remove('open');
         document.getElementById('sheetOverlay').classList.remove('active');
         this.currentDistributore = null;
+    },
+
+    openNavPicker() {
+        const d = this.currentDistributore;
+        const overlay = document.getElementById('navPickerOverlay');
+        if (!d || !overlay) return;
+
+        const pitStops = Array.isArray(this.currentPitStops) ? this.currentPitStops : [];
+        const hasRouteEndpoints = this.isRouteModeActive && this.currentRouteStart && this.currentRouteDest;
+        const hasMultiStops = hasRouteEndpoints && pitStops.length >= 2;
+
+        const summaryEl = document.getElementById('navPickerStopsSummary');
+        const btnGoogleAll = document.getElementById('btnNavGoogleAll');
+        const lblGoogleAllSub = document.getElementById('lblNavGoogleAllSub');
+        const lblGoogleSingleSub = document.getElementById('lblNavGoogleSingleSub');
+        const lblWazeSub = document.getElementById('lblNavWazeSub');
+        const chkRemember = document.getElementById('chkRememberNavApp');
+
+        if (summaryEl) {
+            if (hasMultiStops) {
+                const stopsList = pitStops.slice(0, 9).map((s, idx) => {
+                    const num = s.pitStopNumber || idx + 1;
+                    const name = this.escapeHtml(s.nome || s.operatore || s.bandiera || `Sosta ${num}`);
+                    const km = Number.isFinite(Number(s.progressioneKm)) ? ` (km ${Math.round(s.progressioneKm)})` : '';
+                    return `<div><b>${num}.</b> ${name}${km}</div>`;
+                }).join('');
+                const truncNote = pitStops.length > 9 ? '<div>…max 9 tappe su Google Maps</div>' : '';
+                summaryEl.innerHTML = `<div><b>Viaggio con ${pitStops.length} soste calcolate:</b></div>${stopsList}${truncNote}`;
+                summaryEl.classList.remove('hidden');
+            } else {
+                summaryEl.innerHTML = '';
+                summaryEl.classList.add('hidden');
+            }
+        }
+
+        if (btnGoogleAll) {
+            btnGoogleAll.classList.toggle('hidden', !hasMultiStops);
+        }
+        if (lblGoogleAllSub && hasMultiStops) {
+            const sentCount = Math.min(pitStops.length, 9);
+            lblGoogleAllSub.textContent = `Partenza + tutte le ${sentCount} soste + destinazione finale`;
+        }
+        if (lblGoogleSingleSub) {
+            lblGoogleSingleSub.textContent = hasMultiStops
+                ? 'Solo tappa aperta + destinazione finale'
+                : (hasRouteEndpoints ? 'Percorso con questa tappa fino a destinazione' : 'Naviga verso questa stazione');
+        }
+        if (lblWazeSub) {
+            lblWazeSub.textContent = hasMultiStops
+                ? 'Solo questa stazione (Waze supporta 1 tappa alla volta)'
+                : 'Avvia navigazione su Waze';
+        }
+        if (chkRemember) {
+            chkRemember.checked = false;
+        }
+
+        overlay.classList.remove('hidden');
+    },
+
+    closeNavPicker() {
+        const overlay = document.getElementById('navPickerOverlay');
+        if (overlay) overlay.classList.add('hidden');
+    },
+
+    launchNavigation(provider, { routeMode = 'all_stops' } = {}) {
+        const d = this.currentDistributore;
+        if (!d) return;
+
+        const pitStops = Array.isArray(this.currentPitStops) ? this.currentPitStops : [];
+        if (this.isRouteModeActive && pitStops.length >= 2 && provider !== 'google_maps') {
+            this.showToast('Questo navigatore supporta 1 tappa alla volta: avvio verso questa stazione');
+        }
+
+        const url = NavigationHelper.buildNavigationUrl(provider, {
+            station: d,
+            routeStart: this.currentRouteStart,
+            routeDest: this.currentRouteDest,
+            pitStops,
+            isRouteMode: this.isRouteModeActive,
+            routeMode
+        });
+        if (!url || url === '#') return;
+
+        if (provider === 'geo') {
+            window.location.href = url;
+            return;
+        }
+
+        const win = window.open(url, '_blank', 'noopener');
+        if (!win) {
+            window.location.href = url;
+        }
     },
 
     renderFuelGrid(d) {
