@@ -11,7 +11,7 @@ const BRAND_PHOTOS = {
     esso:     'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSyJH914sDK3Onv5cduWkU5YyqcZKuK97wOxh1xYE0gpQ&s',
     total:    'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSxoAX-X-xqTxbB9aYXmhlfAa5iS26w3tXx65JTR_relA&s=10',
     shell:    'https://www.shell.it/business-customers/shell-fuel-card/helpful-tools/station-locator-and-route-planner/_jcr_content/root/metadata.shellimg.jpeg/1680883986015/shell-station-sunset.jpeg',
-    default:  'https://images.unsplash.com/photo-1545459720-aac8509eb02c?auto=format&fit=crop&w=800&q=80'
+    default:  '/station-default.svg'
 };
 
 function getBrandPhoto(bandiera) {
@@ -172,6 +172,7 @@ const App = {
     },
     searchDebounceTimer: null,
     moveDebounceTimer: null,
+    hasDeepLinkStation: false,
 
     syncFilterControls({ syncRouteFuel = false } = {}) {
         const fuel = this.activeFilters.carburante || 'tutte';
@@ -243,13 +244,22 @@ const App = {
             this.activeFilters.carburante = savedFuel;
         }
 
-        this.loadDefault();
+        const deepLinkStationId = new URLSearchParams(window.location.search).get('station');
+        this.hasDeepLinkStation = Boolean(deepLinkStationId);
+
+        if (!this.hasDeepLinkStation) {
+            this.loadDefault();
+        }
         this.bindEvents();
-        this.locateUser();
+        this.locateUser({ flyToUser: !this.hasDeepLinkStation });
         this.initNotifications();
         this.loadFavorites();
         this.updateFavoritesBadge();
         this.initOnboarding();
+
+        if (deepLinkStationId) {
+            this.openStationById(deepLinkStationId);
+        }
 
         // Registrazione Service Worker per PWA (solo browser web, non su app nativa)
         if ('serviceWorker' in navigator && !window.Capacitor) {
@@ -1610,28 +1620,48 @@ const App = {
     },
 
     // --- Geolocalizzazione ---
-    locateUser() {
-        this.updatePill('Localizzazione in corso...', true);
+    locateUser({ flyToUser = true } = {}) {
+        if (flyToUser) {
+            this.updatePill('Localizzazione in corso...', true);
+        }
         if (!navigator.geolocation) {
-            this.updatePill('Geolocalizzazione non supportata');
-            this.loadDefault();
+            if (flyToUser) {
+                this.updatePill('Geolocalizzazione non supportata');
+                this.loadDefault();
+            }
             return;
         }
 
         navigator.geolocation.getCurrentPosition(
             (pos) => {
                 const { latitude, longitude } = pos.coords;
-                this.currentLat = latitude;
-                this.currentLon = longitude;
-                
                 FuelMap.setUserPosition(latitude, longitude);
-                FuelMap.flyTo(latitude, longitude, 14);
-                this.loadDistributori(latitude, longitude);
+
+                if (flyToUser) {
+                    this.currentLat = latitude;
+                    this.currentLon = longitude;
+                    FuelMap.flyTo(latitude, longitude, 14);
+                    this.loadDistributori(latitude, longitude);
+                } else if (this.currentDistributore) {
+                    // Aggiorna la distanza dalla stazione aperta tramite link condiviso
+                    const distMeters = this.haversineMeters(
+                        latitude,
+                        longitude,
+                        this.currentDistributore.lat,
+                        this.currentDistributore.lon
+                    );
+                    const distKm = distMeters / 1000;
+                    const distText = distKm < 1 ? `${Math.round(distMeters)} m da te` : `${distKm.toFixed(1)} km da te`;
+                    const distEl = document.getElementById('sheetDistanza');
+                    if (distEl) distEl.textContent = `📍 ${distText}`;
+                }
             },
             (err) => {
                 console.warn('Errore GPS:', err.message);
-                this.updatePill('GPS non disponibile – mostro Roma');
-                this.loadDefault();
+                if (flyToUser) {
+                    this.updatePill('GPS non disponibile – mostro Roma');
+                    this.loadDefault();
+                }
             },
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 30000 }
         );
@@ -1844,10 +1874,16 @@ const App = {
         // Indicatore coda a barre
         this.renderQueue(d.livello_coda || 0);
 
-        // Visualizzazione Foto (Utente se c'è, altrimenti Brand)
+        // Visualizzazione Foto (Utente se c'è, altrimenti Brand con fallback offline sicuro)
         const photoSection = document.getElementById('photoSection');
         const imgPhoto = document.getElementById('imgStationPhoto');
         const badgePhoto = document.querySelector('.photo-badge');
+
+        imgPhoto.onerror = () => {
+            if (!imgPhoto.src.endsWith('/station-default.svg')) {
+                imgPhoto.src = '/station-default.svg';
+            }
+        };
 
         if (d.ultima_foto) {
             imgPhoto.src = d.ultima_foto;
@@ -2097,17 +2133,22 @@ const App = {
     // Condivisione Rapida (Web Share API / WhatsApp / Appunti)
     async shareCurrentStation() {
         if (!this.currentDistributore) return;
-        
+
         const d = this.currentDistributore;
         const bandiera = d.bandiera || 'Distributore';
-        const prezzoBenzina = d.prezzo_benzina ? `Benzina: € ${parseFloat(d.prezzo_benzina).toFixed(3)}` : '';
-        const prezzoDiesel = d.prezzo_diesel ? `Diesel: € ${parseFloat(d.prezzo_diesel).toFixed(3)}` : '';
-        const infoPrezzi = [prezzoBenzina, prezzoDiesel].filter(Boolean).join(' | ');
+        const infoPrezzi = [
+            d.prezzo_benzina ? `Benzina: € ${parseFloat(d.prezzo_benzina).toFixed(3)}` : '',
+            d.prezzo_diesel  ? `Diesel: € ${parseFloat(d.prezzo_diesel).toFixed(3)}` : '',
+            d.prezzo_gpl     ? `GPL: € ${parseFloat(d.prezzo_gpl).toFixed(3)}` : '',
+            d.prezzo_metano  ? `Metano: € ${parseFloat(d.prezzo_metano).toFixed(3)}` : ''
+        ].filter(Boolean).join(' | ');
 
+        const nomeLabel = d.nome && d.nome !== bandiera ? ` (${d.nome})` : '';
+        const shareUrl = `https://fuel-map-it.onrender.com/?station=${encodeURIComponent(d.id)}`;
         const shareData = {
-            title: `Prezzi Carburante ${bandiera}`,
-            text: `⛽ ${bandiera} (${d.nome})\n📍 ${d.indirizzo || d.comune}\n💰 ${infoPrezzi || 'Prezzi aggiornati'}\nGuarda la mappa e naviga qui:`,
-            url: `https://www.google.com/maps/dir/?api=1&destination=${d.lat},${d.lon}`
+            title: `${bandiera} — Prezzi Carburante su Fuel Map Italia`,
+            text: `⛽ ${bandiera}${nomeLabel}\n📍 ${d.indirizzo || d.comune || 'Italia'}\n💰 ${infoPrezzi || 'Prezzi aggiornati oggi'}\nApri la scheda e naviga con Fuel Map Italia:`,
+            url: shareUrl
         };
 
         if (navigator.share) {
@@ -2120,7 +2161,7 @@ const App = {
             // Fallback: copia negli appunti
             const textToCopy = `${shareData.text}\n${shareData.url}`;
             navigator.clipboard.writeText(textToCopy).then(() => {
-                this.showToast('✅ Dettagli e link copiati negli appunti!');
+                this.showToast('✅ Dettagli e link Fuel Map copiati!');
             }).catch(() => {
                 this.showToast('❌ Impossibile copiare il link');
             });
@@ -2250,13 +2291,6 @@ const App = {
                     this.openStationById(event.data.stationId);
                 }
             });
-        }
-
-        // Se l'app è stata aperta da un link con parametro notifica (?station=ID)
-        const urlParams = new URLSearchParams(window.location.search);
-        const stationParam = urlParams.get('station');
-        if (stationParam) {
-            setTimeout(() => this.openStationById(stationParam), 900);
         }
     },
 
@@ -2462,11 +2496,19 @@ const App = {
         try {
             const d = await API.getDistributore(stationId);
             if (d) {
+                this.currentLat = d.lat;
+                this.currentLon = d.lon;
                 FuelMap.flyTo(d.lat, d.lon, 16);
+                if (!this.isRouteModeActive) {
+                    this.loadDistributori(d.lat, d.lon);
+                }
                 this.openSheet(d, d.id === this.cheapestStationId);
             }
         } catch (err) {
-            console.warn('Impossibile aprire stazione da notifica:', err);
+            console.warn('Impossibile aprire stazione da notifica/link:', err);
+            if (this.hasDeepLinkStation) {
+                this.loadDefault();
+            }
         }
     },
 
@@ -2679,7 +2721,7 @@ const App = {
 
         btnSkip.addEventListener('click', () => this.closeOnboarding());
 
-        if (localStorage.getItem('fuelmap_onboarding_done') !== 'true') {
+        if (!this.hasDeepLinkStation && localStorage.getItem('fuelmap_onboarding_done') !== 'true') {
             this.openOnboarding(false);
         }
     },

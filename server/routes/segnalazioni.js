@@ -247,6 +247,32 @@ router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
     }
 });
 
+async function notifyTelegramFeedback({ messaggio, email, version, sessionId }) {
+    const token = process.env.TELEGRAM_BOT_TOKEN;
+    const chatId = process.env.TELEGRAM_CHAT_ID;
+    if (!token || !chatId || typeof fetch !== 'function') return;
+
+    const lines = [
+        '💬 Nuovo Feedback Fuel Map Italia',
+        `Messaggio: ${messaggio}`,
+        email ? `Email: ${email}` : 'Email: non indicata',
+        `Versione: ${version} | Sessione: ${sessionId}`
+    ];
+
+    try {
+        await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                chat_id: chatId,
+                text: lines.join('\n')
+            })
+        });
+    } catch (err) {
+        console.warn('Notifica Telegram feedback non inviata:', err.message);
+    }
+}
+
 // POST /api/segnalazioni/feedback - Ricezione feedback e suggerimenti utenti
 router.post('/feedback', rateLimiter, async (req, res) => {
     try {
@@ -264,6 +290,14 @@ router.post('/feedback', rateLimiter, async (req, res) => {
             INSERT INTO feedback_utenti (messaggio, email, app_version, session_id)
             VALUES ($1, $2, $3, $4)
         `, [cleanMsg, cleanEmail, version, sessionId]);
+
+        // Invio opzionale istantaneo su Telegram se configurato in .env
+        notifyTelegramFeedback({
+            messaggio: cleanMsg,
+            email: cleanEmail,
+            version,
+            sessionId
+        });
 
         return res.status(201).json({ status: 'ok', messaggio: 'Feedback ricevuto con successo! Grazie per il supporto.' });
     } catch (err) {

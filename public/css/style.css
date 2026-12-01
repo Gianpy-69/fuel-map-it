@@ -839,7 +839,8 @@ body.dark-theme .weekly-chart-title {
 
 .sheet-top-bar {
     position: relative;
-    padding-top: 10px;
+    padding: 12px 16px 6px;
+    min-height: 36px;
     display: flex;
     justify-content: center;
 }
@@ -854,7 +855,7 @@ body.dark-theme .weekly-chart-title {
 .btn-sheet-close {
     position: absolute;
     top: 10px;
-    right: 18px;
+    right: 16px;
     width: 32px;
     height: 32px;
     border-radius: 50%;
@@ -876,13 +877,15 @@ body.dark-theme .weekly-chart-title {
 
 /* Header Distributore */
 .sheet-header {
-    padding: 14px 20px 0;
+    padding: 8px 20px 0;
 }
 
 .sheet-brand-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-bottom: 6px;
 }
 
