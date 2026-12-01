@@ -24,8 +24,16 @@ const VALID_ROUTE_PREFERENCES = new Set([
 ]);
 
 function parseFiniteNumber(value) {
-    const number = Number.parseFloat(String(value));
+    if (value === null || value === undefined || typeof value === 'object') {
+        return null;
+    }
 
+    const trimmed = String(value).trim();
+    if (trimmed.length === 0) {
+        return null;
+    }
+
+    const number = Number(trimmed);
     return Number.isFinite(number) ? number : null;
 }
 
@@ -114,7 +122,11 @@ router.get('/vicini', async (req, res) => {
         }
 
         if (textQuery !== null && textQuery.length > 0) {
-            params.push(`%${textQuery}%`);
+            // Escape dei caratteri jolly di LIKE (% _ \) e limite lunghezza
+            const escapedQuery = textQuery
+                .substring(0, 100)
+                .replace(/[\\%_]/g, (char) => `\\${char}`);
+            params.push(`%${escapedQuery}%`);
 
             const searchParameter = `$${params.length}`;
 
@@ -288,7 +300,16 @@ router.get('/:id', async (req, res) => {
                 s.prezzo_metano,
                 s.livello_coda,
                 s.conferme,
-                s.ultimo_aggiornamento
+                s.ultimo_aggiornamento,
+
+                (
+                    SELECT su.dettagli->>'foto_url'
+                    FROM segnalazioni_utenti su
+                    WHERE su.distributore_id = d.id
+                      AND su.dettagli->>'foto_url' IS NOT NULL
+                    ORDER BY su.created_at DESC
+                    LIMIT 1
+                ) AS ultima_foto
 
             FROM distributori d
             LEFT JOIN stato_operativo s
@@ -442,7 +463,7 @@ router.post('/percorso', async (req, res) => {
         const includeClosed = requestedIncludeClosed === true;
         const operatingStatusClause = includeClosed
             ? ''
-            : "AND s.stato <> 'chiuso'";
+            : "AND (s.stato IS NULL OR s.stato <> 'chiuso')";
 
         let preferenceClause = '';
 

@@ -3,8 +3,7 @@
 const isNativeApp = typeof window !== 'undefined' && (
     window.Capacitor !== undefined ||
     window.location.protocol === 'capacitor:' ||
-    window.location.protocol === 'ionic:' ||
-    window.location.hostname === 'localhost' && window.location.port === ''
+    window.location.protocol === 'ionic:'
 );
 
 // Cache offline persistente in IndexedDB per distributori e storico prezzi
@@ -250,6 +249,13 @@ const API = {
         const url =
             `${this.baseUrl}/api/distributori/vicini?` +
             params.toString();
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const cachedOffline = await OfflineCache.getNearbyStations(lat, lon, raggio, filters);
+            if (cachedOffline.distributori.length > 0) {
+                return cachedOffline;
+            }
+        }
 
         const controller = typeof AbortController === 'function'
             ? new AbortController()
@@ -694,4 +700,14 @@ const API = {
     }
 };
 
-window.API = API;
+if (typeof window !== 'undefined') {
+    window.API = API;
+}
+if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+        API,
+        OfflineCache,
+        normalizeSuggestionLabel,
+        uniqueSearchSuggestions
+    };
+}

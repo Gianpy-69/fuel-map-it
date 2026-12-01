@@ -343,55 +343,6 @@ const FuelMap = {
         }
     },
 
-    drawRefuelZone(coords, cumDist, kmMin, kmMax) {
-        this.clearRefuelZone();
-
-        const meterMin = kmMin * 1000;
-        const meterMax = kmMax * 1000;
-
-        // Estrai coordinate [lat, lon] comprese nella finestra chilometrica
-        const zoneCoords = [];
-        for (let i = 0; i < coords.length; i++) {
-            const m = cumDist[i];
-            if (m >= meterMin && m <= meterMax) {
-                // coords[i] è [lon, lat], Leaflet polyline richiede [lat, lon]
-                zoneCoords.push([coords[i][1], coords[i][0]]);
-            }
-        }
-
-        if (zoneCoords.length < 2) return;
-
-        this.refuelZoneLayer = L.layerGroup();
-
-        // 1. Alone di fondo verde smeraldo
-        const glowLine = L.polyline(zoneCoords, {
-            color: '#10B981',
-            weight: 12,
-            opacity: 0.45,
-            lineCap: 'round',
-            lineJoin: 'round'
-        });
-
-        // 2. Linea tratteggiata di risalto
-        const mainLine = L.polyline(zoneCoords, {
-            color: '#047857',
-            weight: 5,
-            opacity: 0.95,
-            dashArray: '8, 6',
-            lineCap: 'round',
-            lineJoin: 'round'
-        });
-
-        mainLine.bindTooltip(`🎯 <b>Zona Sosta Consigliata</b><br>Tra km ${kmMin.toFixed(0)} e km ${kmMax.toFixed(0)}`, {
-            sticky: true,
-            className: 'refuel-zone-tooltip'
-        });
-
-        this.refuelZoneLayer.addLayer(glowLine);
-        this.refuelZoneLayer.addLayer(mainLine);
-        this.refuelZoneLayer.addTo(this.map);
-    },
-
     clearRefuelZone() {
         if (this.refuelZoneLayer) {
             this.map.removeLayer(this.refuelZoneLayer);

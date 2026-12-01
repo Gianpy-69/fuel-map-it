@@ -15,6 +15,9 @@ const { initScheduler } = require('./cron/scheduler');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
+// Necessario dietro reverse proxy (Render) affinché express-rate-limit identifichi gli IP reali
+app.set('trust proxy', 1);
+
 // Security Headers con Helmet (Configurato per Leaflet, OpenFreeMap, Analytics, CDN e Capacitor)
 app.use(helmet({
     referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
@@ -117,6 +120,27 @@ app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
+// Gestione errori JSON (es. upload multer > 5MB o formato non supportato)
+app.use('/api', (err, req, res, next) => {
+    if (!err) return next();
+
+    if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(400).json({ errore: 'Foto troppo grande (massimo 5 MB)' });
+    }
+    if (err.name === 'MulterError' || err.isUploadValidation) {
+        return res.status(400).json({ errore: err.message || 'Upload non valido' });
+    }
+
+    const status = Number(err.status || err.statusCode);
+    if (status >= 400 && status < 500) {
+        // Errori client (es. JSON malformato): messaggio generico, nessun dettaglio interno
+        return res.status(status).json({ errore: 'Richiesta non valida' });
+    }
+
+    console.error('Errore non gestito API:', err.message);
+    return res.status(500).json({ errore: 'Errore interno del server' });
+});
+
 // 404 per rotte API non esistenti
 app.use('/api', (req, res) => {
     res.status(404).json({ errore: 'Endpoint non trovato' });
@@ -127,9 +151,13 @@ app.use((req, res) => {
     res.status(404).sendFile(path.join(__dirname, '..', 'public', '404.html'));
 });
 
-// Avvio server
-app.listen(PORT, () => {
-    console.log(`🚀 Server avviato su http://localhost:${PORT}`);
-    // Avvia scheduler per aggiornamento automatico prezzi alle 08:35
-    initScheduler();
-});
+// Avvio server solo se eseguito direttamente (permette import pulito nei test)
+if (require.main === module) {
+    app.listen(PORT, () => {
+        console.log(`🚀 Server avviato su http://localhost:${PORT}`);
+        // Avvia scheduler per aggiornamento automatico prezzi alle 08:35
+        initScheduler();
+    });
+}
+
+module.exports = app;

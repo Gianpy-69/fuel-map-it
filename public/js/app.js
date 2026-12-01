@@ -163,6 +163,7 @@ const App = {
     selectedPhotoFile: null,
     selectedTankLiters: 50,
     currentAveragePrice: null,
+    averagePricesByFuel: {},
     cheapestStationId: null,
     currentReportState: {
         stato: null,
@@ -227,6 +228,27 @@ const App = {
         );
     },
 
+    getStationPriceInfo(d, preferredFuel = this.activeFilters.carburante) {
+        if (!d) return { fuel: null, price: null };
+
+        if (preferredFuel && ['benzina', 'diesel', 'gpl', 'metano'].includes(preferredFuel)) {
+            const p = Number.parseFloat(d[`prezzo_${preferredFuel}`]);
+            return {
+                fuel: preferredFuel,
+                price: Number.isFinite(p) && p > 0 ? p : null
+            };
+        }
+
+        for (const fuelKey of ['benzina', 'diesel', 'gpl', 'metano']) {
+            const p = Number.parseFloat(d[`prezzo_${fuelKey}`]);
+            if (Number.isFinite(p) && p > 0) {
+                return { fuel: fuelKey, price: p };
+            }
+        }
+
+        return { fuel: null, price: null };
+    },
+
     refreshNearbyStations() {
         if (!this.isRouteModeActive) {
             this.loadDistributori(this.currentLat, this.currentLon);
@@ -240,7 +262,7 @@ const App = {
         // Applica prima il filtro salvato, poi carica subito l'area iniziale.
         // La ricerca non deve aspettare che il browser risponda alla richiesta GPS.
         const savedFuel = localStorage.getItem('fuelmap_default_fuel');
-        if (savedFuel && savedFuel !== 'tutti') {
+        if (savedFuel && savedFuel !== 'tutti' && savedFuel !== 'tutte') {
             this.activeFilters.carburante = savedFuel;
         }
 
@@ -251,6 +273,7 @@ const App = {
             this.loadDefault();
         }
         this.bindEvents();
+        this.syncFilterControls({ syncRouteFuel: true });
         this.locateUser({ flyToUser: !this.hasDeepLinkStation });
         this.initNotifications();
         this.loadFavorites();
@@ -349,7 +372,10 @@ const App = {
                 selDefFuel.addEventListener('change', (e) => {
                     const fuel = e.target.value;
                     localStorage.setItem('fuelmap_default_fuel', fuel);
-                    this.applyFuelFilter(fuel);
+                    const normalizedFuel = (!fuel || fuel === 'tutti' || fuel === 'tutte') ? null : fuel;
+                    this.activeFilters.carburante = normalizedFuel;
+                    this.syncFilterControls({ syncRouteFuel: true });
+                    this.refreshNearbyStations();
                     DynamicIsland.showStatus(`Predefinito: ${fuel.toUpperCase()}`, '⛽', 2500);
                 });
             }
@@ -1705,15 +1731,29 @@ const App = {
             const data = await API.getDistributoriVicini(lat, lon, raggio, this.activeFilters);
             const stations = Array.isArray(data?.distributori) ? data.distributori : [];
 
-            // Calcolo distributore più conveniente (minimo prezzo benzina/diesel)
+            // Calcolo medie per singolo carburante e distributore più conveniente per il filtro attivo
+            const fuelTotals = {
+                benzina: { sum: 0, count: 0 },
+                diesel: { sum: 0, count: 0 },
+                gpl: { sum: 0, count: 0 },
+                metano: { sum: 0, count: 0 }
+            };
             let minPrice = Infinity;
             let cheapestId = null;
             let totalPrice = 0;
             let countPrice = 0;
 
             stations.forEach(d => {
-                const p = parseFloat(d.prezzo_benzina || d.prezzo_diesel);
-                if (!isNaN(p) && p > 1) {
+                for (const key of ['benzina', 'diesel', 'gpl', 'metano']) {
+                    const val = Number.parseFloat(d[`prezzo_${key}`]);
+                    if (Number.isFinite(val) && val > 0) {
+                        fuelTotals[key].sum += val;
+                        fuelTotals[key].count++;
+                    }
+                }
+
+                const { price: p } = this.getStationPriceInfo(d);
+                if (p !== null && p > 0) {
                     totalPrice += p;
                     countPrice++;
                     if (p < minPrice) {
@@ -1723,20 +1763,30 @@ const App = {
                 }
             });
 
+            this.averagePricesByFuel = {};
+            for (const key of ['benzina', 'diesel', 'gpl', 'metano']) {
+                this.averagePricesByFuel[key] = fuelTotals[key].count > 0
+                    ? fuelTotals[key].sum / fuelTotals[key].count
+                    : null;
+            }
+
+            const activeFuel = this.activeFilters.carburante;
             this.cheapestStationId = cheapestId;
-            this.currentAveragePrice = countPrice > 0 ? (totalPrice / countPrice) : null;
+            this.currentAveragePrice = (activeFuel && this.averagePricesByFuel[activeFuel])
+                ? this.averagePricesByFuel[activeFuel]
+                : (countPrice > 0 ? (totalPrice / countPrice) : null);
 
             // Se è attivo il filtro "👑 Economico", isola solo le stazioni top per convenienza
             let displayStations = stations;
             if (this.activeFilters.soloEconomico && this.currentAveragePrice) {
                 displayStations = stations
                     .filter(d => {
-                        const p = parseFloat(d.prezzo_benzina || d.prezzo_diesel);
-                        return !isNaN(p) && p <= this.currentAveragePrice;
+                        const { price: p } = this.getStationPriceInfo(d);
+                        return p !== null && p <= this.currentAveragePrice;
                     })
                     .sort((a, b) => {
-                        const pa = parseFloat(a.prezzo_benzina || a.prezzo_diesel) || 999;
-                        const pb = parseFloat(b.prezzo_benzina || b.prezzo_diesel) || 999;
+                        const pa = this.getStationPriceInfo(a).price ?? 999;
+                        const pb = this.getStationPriceInfo(b).price ?? 999;
                         return pa - pb;
                     });
             }
@@ -1937,8 +1987,9 @@ const App = {
             const dispoText = f.dispo ? (f.prezzo ? 'Disponibile' : 'Non comunicato') : 'Esaurito';
             
             let trendBadge = '';
-            if (f.prezzo && this.currentAveragePrice) {
-                const diff = parseFloat(f.prezzo) - this.currentAveragePrice;
+            const fuelAvg = this.averagePricesByFuel[f.id];
+            if (f.prezzo && fuelAvg) {
+                const diff = parseFloat(f.prezzo) - fuelAvg;
                 if (diff <= -0.015) {
                     trendBadge = `<span class="trend-pill trend-down">📉 Ottimo</span>`;
                 } else if (diff >= 0.02) {
@@ -2014,9 +2065,9 @@ const App = {
         const container = document.getElementById('chartSvgWrap');
         const summary = document.getElementById('chartTrendSummary');
         const daysRow = document.querySelector('.weekly-days-row');
-        const currentPrice = parseFloat(d.prezzo_benzina || d.prezzo_diesel);
+        const { fuel: chartFuel, price: currentPrice } = this.getStationPriceInfo(d);
 
-        if (isNaN(currentPrice) || currentPrice <= 0) {
+        if (currentPrice === null || currentPrice <= 0) {
             document.getElementById('chartSection').classList.add('hidden');
             return;
         }
@@ -2028,8 +2079,17 @@ const App = {
             let days = [];
 
             if (data.storico && data.storico.length >= 2) {
-                // Estrai i prezzi storici reali
-                prices = data.storico.map(r => parseFloat(r.prezzo_benzina || r.prezzo_diesel || currentPrice));
+                // Estrai i prezzi storici reali coerenti col carburante selezionato
+                prices = data.storico.map(r => {
+                    const raw = (chartFuel && r[`prezzo_${chartFuel}`]) ||
+                        r.prezzo_benzina ||
+                        r.prezzo_diesel ||
+                        r.prezzo_gpl ||
+                        r.prezzo_metano ||
+                        currentPrice;
+                    const parsed = Number.parseFloat(raw);
+                    return Number.isFinite(parsed) && parsed > 0 ? parsed : currentPrice;
+                });
                 days = data.storico.map(r => {
                     const dt = new Date(r.data && !r.data.includes('T') ? r.data + 'T12:00:00' : r.data);
                     const name = dt.toLocaleDateString('it-IT', { weekday: 'short' }).replace('.', '');
@@ -2097,21 +2157,22 @@ const App = {
     },
 
     updateSavingsBadge() {
-        if (!this.currentDistributore || !this.currentAveragePrice) {
+        if (!this.currentDistributore) {
             document.getElementById('savingsSection').classList.add('hidden');
             return;
         }
 
         const d = this.currentDistributore;
-        const price = parseFloat(d.prezzo_benzina || d.prezzo_diesel);
-        
-        if (isNaN(price) || price <= 0) {
+        const { fuel, price } = this.getStationPriceInfo(d);
+        const avgPrice = (fuel && this.averagePricesByFuel[fuel]) || this.currentAveragePrice;
+
+        if (!avgPrice || price === null || price <= 0) {
             document.getElementById('savingsSection').classList.add('hidden');
             return;
         }
         document.getElementById('savingsSection').classList.remove('hidden');
 
-        const diffPerLiter = this.currentAveragePrice - price;
+        const diffPerLiter = avgPrice - price;
         const totalSaved = diffPerLiter * this.selectedTankLiters;
 
         const badgeEl = document.getElementById('savingsAmountBadge');
@@ -2240,6 +2301,8 @@ const App = {
             } else if (this.currentReportState.coda !== null) {
                 tipoSegnalazione = 'coda';
                 dettagli.livello = this.currentReportState.coda;
+            } else if (this.selectedPhotoFile) {
+                tipoSegnalazione = 'foto';
             }
 
             // Includiamo tutti i dettagli opzionali nel payload
@@ -2616,15 +2679,20 @@ const App = {
             const pDies = f.prezzo_diesel ? `D: €${parseFloat(f.prezzo_diesel).toFixed(3)}` : '';
             const prices = [pBenz, pDies].filter(Boolean).join(' | ') || 'Prezzi al distributore';
 
+            const safeId = this.escapeHtml(f.id);
+            const safeNome = this.escapeHtml(f.nome);
+            const safeIndirizzo = this.escapeHtml(f.indirizzo || 'Italia');
+            const safePrices = this.escapeHtml(prices);
+
             return `
-                <div class="fav-card" data-id="${f.id}">
-                    <div class="fav-info-col" data-id="${f.id}">
-                        <span class="fav-title">⛽ ${f.nome}${f.autostradale ? ' • 🛣️' : ''}</span>
-                        <span class="fav-sub">${f.indirizzo || 'Italia'}${distText}</span>
+                <div class="fav-card" data-id="${safeId}">
+                    <div class="fav-info-col" data-id="${safeId}">
+                        <span class="fav-title">⛽ ${safeNome}${f.autostradale ? ' • 🛣️' : ''}</span>
+                        <span class="fav-sub">${safeIndirizzo}${distText}</span>
                     </div>
                     <div class="fav-actions-col">
-                        <span class="fav-price-badge" data-id="${f.id}">${prices}</span>
-                        <button type="button" class="btn-remove-fav" data-id="${f.id}" title="Rimuovi dai preferiti">✕</button>
+                        <span class="fav-price-badge" data-id="${safeId}">${safePrices}</span>
+                        <button type="button" class="btn-remove-fav" data-id="${safeId}" title="Rimuovi dai preferiti">✕</button>
                     </div>
                 </div>
             `;

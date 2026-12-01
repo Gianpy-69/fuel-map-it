@@ -29,14 +29,30 @@ const upload = multer({
         const mime = allowed.test(file.mimetype);
         const ext = allowed.test(path.extname(file.originalname).toLowerCase());
         if (mime && ext) return cb(null, true);
-        cb(new Error('Formato immagine non supportato. Usa JPG, PNG o WebP.'));
+        const err = new Error('Formato immagine non supportato. Usa JPG, PNG o WebP.');
+        err.isUploadValidation = true;
+        cb(err);
     }
 });
+
+const VALID_REPORT_TYPES = new Set([
+    'stato',
+    'riaperto',
+    'carburante_esaurito',
+    'coda',
+    'foto',
+    'posizione_errata'
+]);
+const PHOTO_FILENAME_REGEX = /^report_\d{10,16}_[a-f0-9]{8}\.webp$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 // GET /api/segnalazioni/foto/:filename - Recupero persistente foto (Cache locale o Supabase DB)
 router.get('/foto/:filename', async (req, res) => {
     try {
-        const filename = path.basename(req.params.filename);
+        const filename = path.basename(String(req.params.filename || ''));
+        if (!PHOTO_FILENAME_REGEX.test(filename)) {
+            return res.status(400).send('Nome file non valido');
+        }
         const filePath = path.join(uploadDir, filename);
 
         // 1. Se il file è presente nella cache locale del server
@@ -49,7 +65,7 @@ router.get('/foto/:filename', async (req, res) => {
         const result = await pool.query(`
             SELECT dettagli->>'foto_base64' AS foto_base64
             FROM segnalazioni_utenti
-            WHERE dettagli->>'foto_filename' = $1 OR dettagli->>'foto_url' LIKE '%' || $1
+            WHERE dettagli->>'foto_filename' = $1
             LIMIT 1
         `, [filename]);
 
@@ -73,7 +89,8 @@ router.get('/foto/:filename', async (req, res) => {
 
 // POST /api/segnalazioni
 router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
-    const client = await pool.connect();
+    let client = null;
+    let transactionStarted = false;
     try {
         let { 
             distributore_id, 
@@ -85,13 +102,44 @@ router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
 
         if (typeof dettagli === 'string') {
             try { dettagli = JSON.parse(dettagli); } catch (e) { dettagli = {}; }
-        } else if (!dettagli) {
+        }
+        if (!dettagli || typeof dettagli !== 'object' || Array.isArray(dettagli)) {
             dettagli = {};
         }
+        // Il client non può impostare direttamente i campi foto (riservati al server)
+        delete dettagli.foto_base64;
+        delete dettagli.foto_filename;
+        delete dettagli.foto_url;
 
-        distributore_id = parseInt(distributore_id, 10);
-        if (!distributore_id || !tipo_segnalazione) {
+        // Validazione campi strutturati nei dettagli
+        if (dettagli.stato !== undefined && dettagli.stato !== 'aperto' && dettagli.stato !== 'chiuso') {
+            delete dettagli.stato;
+        }
+        if (dettagli.carburante !== undefined && dettagli.carburante !== 'benzina' && dettagli.carburante !== 'diesel') {
+            delete dettagli.carburante;
+        }
+        if (dettagli.livello !== undefined && dettagli.livello !== null) {
+            const parsedLivello = Number(dettagli.livello);
+            if (Number.isInteger(parsedLivello) && parsedLivello >= 0 && parsedLivello <= 3) {
+                dettagli.livello = parsedLivello;
+            } else {
+                delete dettagli.livello;
+            }
+        }
+
+        distributore_id = Number.parseInt(distributore_id, 10);
+        if (!Number.isInteger(distributore_id) || distributore_id <= 0 || !tipo_segnalazione) {
             return res.status(400).json({ errore: 'distributore_id e tipo_segnalazione obbligatori' });
+        }
+        if (!VALID_REPORT_TYPES.has(tipo_segnalazione)) {
+            return res.status(400).json({ errore: 'tipo_segnalazione non valido' });
+        }
+
+        client = await pool.connect();
+
+        const distCheck = await client.query('SELECT id FROM distributori WHERE id = $1', [distributore_id]);
+        if (distCheck.rows.length === 0) {
+            return res.status(404).json({ errore: 'Distributore non trovato' });
         }
 
         if (req.file) {
@@ -117,16 +165,12 @@ router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
             }
         }
 
-        const distCheck = await client.query('SELECT id FROM distributori WHERE id = $1', [distributore_id]);
-        if (distCheck.rows.length === 0) {
-            return res.status(404).json({ errore: 'Distributore non trovato' });
-        }
-
-        const sessionId = req.headers['x-session-id'] || req.body.session_id || crypto.randomUUID();
-        const ipRaw = req.ip || req.connection.remoteAddress || '0.0.0.0';
+        const sessionId = String(req.headers['x-session-id'] || req.body.session_id || crypto.randomUUID()).substring(0, 64);
+        const ipRaw = req.ip || req.socket?.remoteAddress || '0.0.0.0';
         const ipHash = crypto.createHash('sha256').update(ipRaw).digest('hex').substring(0, 16);
 
         await client.query('BEGIN');
+        transactionStarted = true;
 
         const numLat = parseFloat(lat_utente);
         const numLon = parseFloat(lon_utente);
@@ -178,59 +222,105 @@ router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
         // 3. ALGORITMO DI CONSENSO NORMALE (Stato / Carburante / Coda)
         const consensusResult = await client.query(`
             SELECT 
-                COUNT(*) FILTER (WHERE tipo_segnalazione IN ('riaperto') OR (tipo_segnalazione = 'stato' AND dettagli->>'stato' = 'aperto')) AS voti_aperto,
-                COUNT(*) FILTER (WHERE tipo_segnalazione = 'stato' AND dettagli->>'stato' = 'chiuso') AS voti_chiuso,
-                COUNT(*) FILTER (WHERE tipo_segnalazione = 'carburante_esaurito' AND dettagli->>'carburante' = 'benzina') AS voti_no_benzina,
-                COUNT(*) FILTER (WHERE tipo_segnalazione = 'carburante_esaurito' AND dettagli->>'carburante' = 'diesel') AS voti_no_diesel,
-                ROUND(AVG((dettagli->>'livello')::numeric) FILTER (WHERE tipo_segnalazione = 'coda')) AS media_coda,
+                COUNT(*) FILTER (
+                    WHERE tipo_segnalazione = 'riaperto'
+                       OR (tipo_segnalazione = 'stato' AND dettagli->>'stato' = 'aperto')
+                ) AS voti_aperto,
+                COUNT(*) FILTER (
+                    WHERE tipo_segnalazione = 'stato' AND dettagli->>'stato' = 'chiuso'
+                ) AS voti_chiuso,
+                COUNT(*) FILTER (
+                    WHERE (tipo_segnalazione = 'carburante_esaurito' AND dettagli->>'carburante' = 'benzina')
+                       OR dettagli->>'benzina_esaurita' = 'true'
+                ) AS voti_no_benzina,
+                COUNT(*) FILTER (
+                    WHERE (tipo_segnalazione = 'carburante_esaurito' AND dettagli->>'carburante' = 'diesel')
+                       OR dettagli->>'diesel_esaurito' = 'true'
+                ) AS voti_no_diesel,
+                ROUND(
+                    AVG((dettagli->>'livello')::numeric)
+                    FILTER (WHERE (dettagli->>'livello') ~ '^[0-3]$')
+                ) AS media_coda,
                 COUNT(*) AS totale_segnalazioni_recenti
             FROM segnalazioni_utenti
             WHERE distributore_id = $1 
               AND created_at >= NOW() - INTERVAL '90 minutes'
         `, [distributore_id]);
 
-        const c = consensusResult.rows[0];
-        const votiAperto = parseInt(c.voti_aperto, 10) || 0;
-        const votiChiuso = parseInt(c.voti_chiuso, 10) || 0;
-        const votiNoBenzina = parseInt(c.voti_no_benzina, 10) || 0;
-        const votiNoDiesel = parseInt(c.voti_no_diesel, 10) || 0;
-        const mediaCoda = c.media_coda !== null ? parseInt(c.media_coda, 10) : null;
+        const c = consensusResult.rows[0] || {};
+        const votiAperto = Number.parseInt(c.voti_aperto, 10) || 0;
+        const votiChiuso = Number.parseInt(c.voti_chiuso, 10) || 0;
+        const votiNoBenzina = Number.parseInt(c.voti_no_benzina, 10) || 0;
+        const votiNoDiesel = Number.parseInt(c.voti_no_diesel, 10) || 0;
+        const mediaCoda = c.media_coda !== null && c.media_coda !== undefined
+            ? Number.parseInt(c.media_coda, 10)
+            : null;
 
-        let nuovoStato = 'aperto';
+        // Aggiorna stato solo se esistono effettivamente voti aperto/chiuso (non forzare 'aperto' su sola coda o foto)
+        let nuovoStato = null;
         if (votiChiuso > votiAperto) {
             nuovoStato = 'chiuso';
         } else if (votiChiuso > 0 && votiChiuso === votiAperto) {
             nuovoStato = 'parziale';
+        } else if (votiAperto > votiChiuso) {
+            nuovoStato = 'aperto';
         }
 
-        const benzinaDisponibile = votiNoBenzina < 2;
-        const dieselDisponibile = votiNoDiesel < 2;
+        const setClauses = [
+            'conferme = COALESCE(conferme, 0) + 1',
+            'ultimo_aggiornamento = NOW()'
+        ];
+        const updateParams = [distributore_id];
 
-        let updateSql = `
-            UPDATE stato_operativo 
-            SET 
-                stato = $2,
-                benzina_disponibile = $3,
-                diesel_disponibile = $4,
-                conferme = conferme + 1,
-                ultimo_aggiornamento = NOW()
-        `;
-        let updateParams = [distributore_id, nuovoStato, benzinaDisponibile, dieselDisponibile];
+        if (nuovoStato !== null) {
+            updateParams.push(nuovoStato);
+            setClauses.push(`stato = $${updateParams.length}`);
+        }
 
-        if (mediaCoda !== null) {
-            updateSql += `, livello_coda = $${updateParams.length + 1}`;
+        if (votiNoBenzina >= 2) {
+            setClauses.push('benzina_disponibile = false');
+        } else if (nuovoStato === 'aperto') {
+            setClauses.push('benzina_disponibile = CASE WHEN prezzo_benzina IS NOT NULL THEN true ELSE benzina_disponibile END');
+        }
+
+        if (votiNoDiesel >= 2) {
+            setClauses.push('diesel_disponibile = false');
+        } else if (nuovoStato === 'aperto') {
+            setClauses.push('diesel_disponibile = CASE WHEN prezzo_diesel IS NOT NULL THEN true ELSE diesel_disponibile END');
+        }
+
+        if (mediaCoda !== null && Number.isFinite(mediaCoda)) {
             updateParams.push(mediaCoda);
+            setClauses.push(`livello_coda = $${updateParams.length}`);
         }
 
-        updateSql += ` WHERE distributore_id = $1`;
-        await client.query(updateSql, updateParams);
+        const updateSql = `
+            UPDATE stato_operativo
+            SET ${setClauses.join(', ')}
+            WHERE distributore_id = $1
+        `;
+        const updateRes = await client.query(updateSql, updateParams);
+
+        if (updateRes.rowCount === 0) {
+            await client.query(`
+                INSERT INTO stato_operativo
+                    (distributore_id, stato, benzina_disponibile, diesel_disponibile, livello_coda, conferme, ultimo_aggiornamento)
+                VALUES ($1, $2, $3, $4, $5, 1, NOW())
+            `, [
+                distributore_id,
+                nuovoStato || 'aperto',
+                votiNoBenzina >= 2 ? false : null,
+                votiNoDiesel >= 2 ? false : null,
+                mediaCoda ?? 0
+            ]);
+        }
 
         await client.query('COMMIT');
 
         res.status(201).json({
             messaggio: 'Segnalazione registrata con successo',
             consenso: {
-                stato: nuovoStato,
+                stato: nuovoStato || 'invariato',
                 voti_aperto: votiAperto,
                 voti_chiuso: votiChiuso,
                 livello_coda: mediaCoda
@@ -239,9 +329,11 @@ router.post('/', rateLimiter, upload.single('foto'), async (req, res) => {
         });
 
     } catch (err) {
-        await client.query('ROLLBACK');
+        if (transactionStarted && client) {
+            try { await client.query('ROLLBACK'); } catch (_) {}
+        }
         console.error('Errore elaborazione segnalazione:', err.message);
-        res.status(500).json({ errore: err.message || 'Errore interno del server' });
+        res.status(500).json({ errore: 'Errore interno del server' });
     } finally {
         if (client) client.release();
     }
@@ -281,9 +373,13 @@ router.post('/feedback', rateLimiter, async (req, res) => {
             return res.status(400).json({ errore: 'Il messaggio deve contenere almeno 3 caratteri' });
         }
 
-        const sessionId = req.headers['x-session-id'] || req.body.session_id || 'anonymous';
+        const sessionId = String(req.headers['x-session-id'] || req.body.session_id || 'anonymous').substring(0, 64);
         const cleanMsg = messaggio.trim().substring(0, 3000);
-        const cleanEmail = email && typeof email === 'string' ? email.trim().substring(0, 200) : null;
+        const rawEmail = email && typeof email === 'string' ? email.trim().substring(0, 200) : '';
+        if (rawEmail && !EMAIL_REGEX.test(rawEmail)) {
+            return res.status(400).json({ errore: 'Indirizzo email non valido' });
+        }
+        const cleanEmail = rawEmail || null;
         const version = app_version && typeof app_version === 'string' ? app_version.trim().substring(0, 20) : '1.0.0';
 
         await pool.query(`

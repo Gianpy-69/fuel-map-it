@@ -146,9 +146,26 @@ function planPitStops(input) {
         );
     }
 
+    const rawOptions = (input.options && typeof input.options === 'object')
+        ? input.options
+        : {};
+    const safeWindowStartOffsetKm = Math.max(
+        10,
+        toFiniteNumber(rawOptions.safeWindowStartOffsetKm) ?? DEFAULT_OPTIONS.safeWindowStartOffsetKm
+    );
+    const reserveBufferKm = Math.min(
+        safeWindowStartOffsetKm,
+        Math.max(0, toFiniteNumber(rawOptions.reserveBufferKm) ?? DEFAULT_OPTIONS.reserveBufferKm)
+    );
+    const maxResults = Math.min(
+        20,
+        Math.max(1, Math.trunc(toFiniteNumber(rawOptions.maxResults) ?? DEFAULT_OPTIONS.maxResults))
+    );
+
     const options = {
-        ...DEFAULT_OPTIONS,
-        ...(input.options || {})
+        safeWindowStartOffsetKm,
+        reserveBufferKm,
+        maxResults
     };
 
     const safeWindow = calculateSafeWindow(
