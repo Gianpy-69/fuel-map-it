@@ -503,8 +503,9 @@ body.dark-theme .suggestion-state {
 .dot-tutti   { font-size: 11px; display: inline-flex; align-items: center; justify-content: center; }
 .dot-benzina { background: #10B981; }
 .dot-diesel  { background: #1E293B; }
-.dot-gpl     { background: #0EA5E9; }
-.dot-metano  { background: #8B5CF6; }
+.dot-gpl       { background: #0EA5E9; }
+.dot-metano    { background: #8B5CF6; }
+.dot-elettrico { background: #14B8A6; }
 
 /* Dark Mode per Custom Dropdown */
 body.dark-theme .filter-pill-btn {
@@ -1456,6 +1457,73 @@ body.dark-theme .pin-crown-pitstop {
     border-color: #064E3B;
     background: #10B981;
     color: #052E22;
+}
+
+/* Pin Colonnine Elettriche EV (Quick, Fast, Ultra-Fast) */
+.fuel-price-pin.pin-ev {
+    background: #F0FDFA;
+    border-color: #0D9488;
+    color: #0F766E;
+}
+.fuel-price-pin.pin-ev .pin-tail {
+    border-top-color: #F0FDFA;
+}
+
+.fuel-price-pin.pin-ev-fast {
+    background: #EFF6FF;
+    border-color: #2563EB;
+    color: #1D4ED8;
+}
+.fuel-price-pin.pin-ev-fast .pin-tail {
+    border-top-color: #EFF6FF;
+}
+
+.fuel-price-pin.pin-ev-ultra {
+    background: #F5F3FF;
+    border-color: #7C3AED;
+    color: #6D28D9;
+    font-weight: 800;
+    box-shadow: 0 4px 14px rgba(124, 58, 237, 0.35);
+}
+.fuel-price-pin.pin-ev-ultra .pin-tail {
+    border-top-color: #F5F3FF;
+}
+
+body.dark-theme .fuel-price-pin.pin-ev {
+    background: #134E4A;
+    border-color: #14B8A6;
+    color: #5EEAD4;
+}
+body.dark-theme .fuel-price-pin.pin-ev .pin-tail {
+    border-top-color: #134E4A;
+}
+
+body.dark-theme .fuel-price-pin.pin-ev-fast {
+    background: #1E3A8A;
+    border-color: #3B82F6;
+    color: #93C5FD;
+}
+body.dark-theme .fuel-price-pin.pin-ev-fast .pin-tail {
+    border-top-color: #1E3A8A;
+}
+
+body.dark-theme .fuel-price-pin.pin-ev-ultra {
+    background: #4C1D95;
+    border-color: #8B5CF6;
+    color: #DDD6FE;
+}
+body.dark-theme .fuel-price-pin.pin-ev-ultra .pin-tail {
+    border-top-color: #4C1D95;
+}
+
+.ev-connector-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-sec);
 }
 
 /* Pin Sosta Consigliata per Autonomia */

@@ -9,7 +9,7 @@ const isNativeApp = typeof window !== 'undefined' && (
 // Cache offline persistente in IndexedDB per distributori e storico prezzi
 const OfflineCache = {
     DB_NAME: 'fuelmap_offline_db',
-    DB_VERSION: 1,
+    DB_VERSION: 2,
     MAX_STATIONS: 3000,
     _dbPromise: null,
 
@@ -29,6 +29,9 @@ const OfflineCache = {
                     }
                     if (!db.objectStoreNames.contains('storico')) {
                         db.createObjectStore('storico', { keyPath: 'id' });
+                    }
+                    if (!db.objectStoreNames.contains('chargers')) {
+                        db.createObjectStore('chargers', { keyPath: 'id' });
                     }
                 };
                 req.onsuccess = (e) => resolve(e.target.result);
@@ -181,6 +184,105 @@ const OfflineCache = {
                 const tx = db.transaction('storico', 'readonly');
                 const req = tx.objectStore('storico').get(String(id));
                 req.onsuccess = () => resolve(req.result ? { ...req.result.data, offline: true } : null);
+                req.onerror = () => resolve(null);
+            } catch {
+                resolve(null);
+            }
+        });
+    },
+
+    async saveChargers(chargers) {
+        if (!Array.isArray(chargers) || chargers.length === 0) return;
+        const db = await this.open();
+        if (!db) return;
+        try {
+            const tx = db.transaction('chargers', 'readwrite');
+            const store = tx.objectStore('chargers');
+            const now = Date.now();
+            chargers.forEach((c) => {
+                if (c && c.id !== undefined && c.id !== null) {
+                    store.put({ ...c, tipo: 'ev', _cachedAt: now });
+                }
+            });
+
+            const countReq = store.count();
+            countReq.onsuccess = () => {
+                if (countReq.result <= this.MAX_STATIONS) return;
+                const getAllReq = store.getAll();
+                getAllReq.onsuccess = () => {
+                    const all = (getAllReq.result || []).sort(
+                        (a, b) => (a._cachedAt || 0) - (b._cachedAt || 0)
+                    );
+                    const excess = all.length - this.MAX_STATIONS;
+                    for (let i = 0; i < excess; i++) {
+                        store.delete(all[i].id);
+                    }
+                };
+            };
+        } catch {}
+    },
+
+    async getNearbyChargers(lat, lon, raggio = 10000, filters = {}) {
+        const db = await this.open();
+        if (!db) return { colonnine: [], offline: true };
+
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction('chargers', 'readonly');
+                const req = tx.objectStore('chargers').getAll();
+                req.onsuccess = () => {
+                    const all = req.result || [];
+                    const maxR = Math.min(Number(raggio) || 10000, 50000);
+                    const minKw = Number(filters.minKw) || 0;
+                    const q = filters.q ? String(filters.q).trim().toLowerCase() : null;
+                    let latestCache = 0;
+                    const matched = [];
+
+                    for (const c of all) {
+                        const cLat = parseFloat(c.lat);
+                        const cLon = parseFloat(c.lon);
+                        if (!Number.isFinite(cLat) || !Number.isFinite(cLon)) continue;
+                        const dist = this.haversineMeters(lat, lon, cLat, cLon);
+                        if (dist > maxR) continue;
+                        if (filters.soloAperti && c.stato === 'chiuso') continue;
+                        if (minKw > 0 && Number(c.potenza_max_kw || 0) < minKw) continue;
+                        if (q) {
+                            const hay = `${c.nome || ''} ${c.operatore || ''} ${c.indirizzo || ''} ${c.comune || ''}`.toLowerCase();
+                            if (!hay.includes(q)) continue;
+                        }
+                        if ((c._cachedAt || 0) > latestCache) latestCache = c._cachedAt;
+                        matched.push({ ...c, tipo: 'ev', distanza_m: Math.round(dist) });
+                    }
+
+                    matched.sort((a, b) => a.distanza_m - b.distanza_m);
+                    resolve({
+                        colonnine: matched.slice(0, 500),
+                        offline: true,
+                        cachedAt: latestCache || null
+                    });
+                };
+                req.onerror = () => resolve({ colonnine: [], offline: true });
+            } catch {
+                resolve({ colonnine: [], offline: true });
+            }
+        });
+    },
+
+    async getChargerById(id) {
+        const db = await this.open();
+        if (!db) return null;
+        return new Promise((resolve) => {
+            try {
+                const tx = db.transaction('chargers', 'readonly');
+                const store = tx.objectStore('chargers');
+                const numId = Number(id);
+                const req = store.get(Number.isFinite(numId) ? numId : id);
+                req.onsuccess = () => {
+                    if (req.result) return resolve({ ...req.result, tipo: 'ev', offline: true });
+                    const reqStr = store.get(String(id));
+                    reqStr.onsuccess = () => resolve(reqStr.result ? { ...reqStr.result, tipo: 'ev', offline: true } : null);
+                    reqStr.onerror = () => resolve(null);
+                };
                 req.onerror = () => resolve(null);
             } catch {
                 resolve(null);
@@ -676,6 +778,128 @@ const API = {
             try {
                 const errBody = await response.json();
                 if (errBody && errBody.errore) errorMessage = errBody.errore;
+            } catch {}
+            throw new Error(errorMessage);
+        }
+
+        return response.json();
+    },
+
+    async getColonnineVicine(lat, lon, raggio = 10000, filters = {}) {
+        const params = new URLSearchParams({
+            lat: String(lat),
+            lon: String(lon),
+            raggio: String(raggio)
+        });
+        if (filters.soloAperti) params.append('solo_aperti', 'true');
+        if (filters.minKw) params.append('min_kw', String(filters.minKw));
+        if (filters.q) params.append('q', String(filters.q));
+
+        const url = `${this.baseUrl}/api/colonnine/vicine?${params.toString()}`;
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+            const cachedOffline = await OfflineCache.getNearbyChargers(lat, lon, raggio, filters);
+            if (cachedOffline.colonnine.length > 0) return cachedOffline;
+        }
+
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        const timeoutId = controller ? setTimeout(() => controller.abort(), 75000) : null;
+
+        try {
+            const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+            if (!response.ok) throw new Error(`Errore API colonnine: ${response.status}`);
+            const data = await response.json();
+            if (Array.isArray(data?.colonnine)) {
+                OfflineCache.saveChargers(data.colonnine);
+            }
+            return data;
+        } catch (err) {
+            const cached = await OfflineCache.getNearbyChargers(lat, lon, raggio, filters);
+            if (cached.colonnine.length > 0) return cached;
+            throw err;
+        } finally {
+            if (timeoutId !== null) clearTimeout(timeoutId);
+        }
+    },
+
+    async getColonnina(id) {
+        try {
+            const response = await fetch(`${this.baseUrl}/api/colonnine/${id}`);
+            if (!response.ok) throw new Error(`Errore API colonnine: ${response.status}`);
+            const data = await response.json();
+            if (data && data.id) {
+                OfflineCache.saveChargers([data]);
+            }
+            return data;
+        } catch (err) {
+            const cached = await OfflineCache.getChargerById(id);
+            if (cached) return cached;
+            throw err;
+        }
+    },
+
+    async getColonnineSuPercorso(geojson, preferenza = 'tutte', autonomiaKm = 250, includiChiusi = false, minKw = null) {
+        const payload = {
+            geojson,
+            preferenza,
+            autonomia_km: autonomiaKm,
+            buffer_m: 2500,
+            includi_chiusi: includiChiusi,
+            min_kw: minKw
+        };
+
+        const response = await fetch(`${this.baseUrl}/api/colonnine/percorso`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+
+        if (!response.ok) {
+            let errorMessage = `Errore ricerca colonnine su percorso: ${response.status}`;
+            try {
+                const errBody = await response.json();
+                if (errBody && typeof errBody.errore === 'string') errorMessage = errBody.errore;
+            } catch {}
+            throw new Error(errorMessage);
+        }
+
+        return response.json();
+    },
+
+    async inviaSegnalazioneColonnina(data, file = null) {
+        const sessionId = this.getSessionId();
+        const headers = { 'X-Session-Id': sessionId };
+        let body;
+
+        if (file instanceof File) {
+            const formData = new FormData();
+            formData.append('colonnina_id', String(data.colonnina_id));
+            formData.append('tipo_segnalazione', String(data.tipo_segnalazione));
+            formData.append('dettagli', JSON.stringify(data.dettagli || {}));
+            if (data.lat_utente !== null && data.lat_utente !== undefined) {
+                formData.append('lat_utente', String(data.lat_utente));
+            }
+            if (data.lon_utente !== null && data.lon_utente !== undefined) {
+                formData.append('lon_utente', String(data.lon_utente));
+            }
+            formData.append('foto', file);
+            body = formData;
+        } else {
+            headers['Content-Type'] = 'application/json';
+            body = JSON.stringify(data);
+        }
+
+        const response = await fetch(`${this.baseUrl}/api/colonnine/segnalazioni`, {
+            method: 'POST',
+            headers,
+            body
+        });
+
+        if (!response.ok) {
+            let errorMessage = `Errore invio segnalazione colonnina: ${response.status}`;
+            try {
+                const errBody = await response.json();
+                if (errBody && typeof errBody.errore === 'string') errorMessage = errBody.errore;
             } catch {}
             throw new Error(errorMessage);
         }

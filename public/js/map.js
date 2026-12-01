@@ -100,20 +100,40 @@ const FuelMap = {
     },
 
     createMarkerIcon(d, isCheapest = false, fuelFilter = null) {
-        let price = null;
-        if (fuelFilter && d[`prezzo_${fuelFilter}`]) {
-            price = d[`prezzo_${fuelFilter}`];
+        const isEv = d.tipo === 'ev' || fuelFilter === 'elettrico';
+        let priceText = '⛽';
+        let tierClass = '';
+        let width = d.autostradale ? 80 : 66;
+
+        if (isEv) {
+            const kw = Number.parseFloat(d.potenza_max_kw);
+            priceText = Number.isFinite(kw) && kw > 0
+                ? `⚡ ${kw >= 10 ? Math.round(kw) : kw.toFixed(1)} kW`
+                : '⚡ EV';
+            if (Number.isFinite(kw) && kw >= 150) {
+                tierClass = 'pin-ev pin-ev-ultra';
+            } else if (Number.isFinite(kw) && kw >= 50) {
+                tierClass = 'pin-ev pin-ev-fast';
+            } else {
+                tierClass = 'pin-ev';
+            }
+            width = d.autostradale ? 90 : 76;
         } else {
-            price = d.prezzo_benzina || d.prezzo_diesel || d.prezzo_gpl || d.prezzo_metano;
+            let price = null;
+            if (fuelFilter && d[`prezzo_${fuelFilter}`]) {
+                price = d[`prezzo_${fuelFilter}`];
+            } else {
+                price = d.prezzo_benzina || d.prezzo_diesel || d.prezzo_gpl || d.prezzo_metano;
+            }
+
+            priceText = (price && parseFloat(price) > 0)
+                ? `${parseFloat(price).toFixed(3)} €`
+                : '⛽';
         }
 
-        const priceText = (price && parseFloat(price) > 0) 
-            ? `${parseFloat(price).toFixed(3)} €` 
-            : '⛽';
-            
         const stato = d.stato || 'sconosciuto';
         const isPitStop = Boolean(d.isRecommendedPitStop);
-        const cheapestBadge = isCheapest
+        const cheapestBadge = isCheapest && !isEv
             ? '<div class="pin-crown">👑</div>'
             : '';
         const pitStopNumber = Number.parseInt(d.pitStopNumber, 10);
@@ -122,14 +142,12 @@ const FuelMap = {
             : '';
         const crownHtml = `${cheapestBadge}${pitStopBadge}`;
         const highwayTag = d.autostradale ? '<span class="pin-highway-badge" title="Area di Servizio Autostradale">🛣️</span>' : '';
-
-        const width = d.autostradale ? 80 : 66;
         const pitstopClass = isPitStop ? 'pin-pitstop-highlight' : '';
 
         return L.divIcon({
             className: 'custom-pin-wrap',
             html: `
-                <div class="fuel-price-pin ${isCheapest ? 'pin-cheapest' : ''} ${pitstopClass} ${d.autostradale ? 'pin-highway' : ''} pin-status-${stato}">
+                <div class="fuel-price-pin ${tierClass} ${isCheapest && !isEv ? 'pin-cheapest' : ''} ${pitstopClass} ${d.autostradale ? 'pin-highway' : ''} pin-status-${stato}">
                     ${crownHtml}
                     ${highwayTag}
                     <span class="pin-status-dot"></span>

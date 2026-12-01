@@ -105,17 +105,25 @@ const DynamicIsland = {
 
     showPitStop(station, kmProgress, totalStops = 1) {
         const stopNumber = station.pitStopNumber || 1;
+        const isEv = station.tipo === 'ev';
+        const evPower = Number(station.potenza_max_kw);
+        const badgeText = isEv
+            ? (Number.isFinite(evPower) && evPower > 0 ? `⚡ ${Math.round(evPower)} kW` : 'EV')
+            : (station.prezzo_benzina ? `€ ${parseFloat(station.prezzo_benzina).toFixed(3)}` : 'TAPPA');
+
         this.show({
-            icon: '🎯',
+            icon: isEv ? '⚡' : '🎯',
             title: totalStops
                 ? `Sosta ${stopNumber}/${totalStops} • km ${Math.round(kmProgress)}`
                 : `Prima sosta • km ${Math.round(kmProgress)}`,
-            subtitle: station.bandiera || station.nome || 'Rifornimento sicuro',
-            badge: station.prezzo_benzina ? `€ ${parseFloat(station.prezzo_benzina).toFixed(3)}` : 'TAPPA',
+            subtitle: isEv
+                ? (station.operatore || station.nome || 'Ricarica EV')
+                : (station.bandiera || station.nome || 'Rifornimento sicuro'),
+            badge: badgeText,
             type: 'pitstop',
             duration: 9000,
             onClick: () => {
-                App.openStationById(station.id);
+                App.openStationById(station.id, isEv ? 'ev' : 'fuel');
             }
         });
     },
@@ -182,7 +190,8 @@ const App = {
             benzina: { text: 'Benzina', dot: '🟢' },
             diesel: { text: 'Diesel', dot: '⚫' },
             gpl: { text: 'GPL', dot: '💧' },
-            metano: { text: 'Metano', dot: '💨' }
+            metano: { text: 'Metano', dot: '💨' },
+            elettrico: { text: 'Elettrico', dot: '⚡' }
         };
         const fuelConfig = fuelLabels[fuel] || fuelLabels.tutte;
         const fuelMenu = document.getElementById('fuelDropdownMenu');
@@ -208,6 +217,14 @@ const App = {
         ) {
             routeFuelSelect.value = fuel;
         }
+
+        const isEv = fuel === 'elettrico';
+        ['btnFilterCheapest', 'btnRouteCheapest'].forEach((id) => {
+            const button = document.getElementById(id);
+            if (button) {
+                button.textContent = isEv ? '⚡ Solo Fast (≥50 kW)' : '👑 Più Economico';
+            }
+        });
 
         const syncToggle = (ids, isActive) => {
             ids.forEach((id) => {
@@ -266,8 +283,14 @@ const App = {
             this.activeFilters.carburante = savedFuel;
         }
 
-        const deepLinkStationId = new URLSearchParams(window.location.search).get('station');
-        this.hasDeepLinkStation = Boolean(deepLinkStationId);
+        const urlParams = new URLSearchParams(window.location.search);
+        const deepLinkEvId = urlParams.get('ev');
+        const deepLinkStationId = urlParams.get('station');
+        this.hasDeepLinkStation = Boolean(deepLinkStationId || deepLinkEvId);
+
+        if (deepLinkEvId) {
+            this.activeFilters.carburante = 'elettrico';
+        }
 
         if (!this.hasDeepLinkStation) {
             this.loadDefault();
@@ -280,8 +303,10 @@ const App = {
         this.updateFavoritesBadge();
         this.initOnboarding();
 
-        if (deepLinkStationId) {
-            this.openStationById(deepLinkStationId);
+        if (deepLinkEvId) {
+            this.openStationById(deepLinkEvId, 'ev');
+        } else if (deepLinkStationId) {
+            this.openStationById(deepLinkStationId, 'fuel');
         }
 
         // Registrazione Service Worker per PWA (solo browser web, non su app nativa)
@@ -376,7 +401,7 @@ const App = {
                     this.activeFilters.carburante = normalizedFuel;
                     this.syncFilterControls({ syncRouteFuel: true });
                     this.refreshNearbyStations();
-                    DynamicIsland.showStatus(`Predefinito: ${fuel.toUpperCase()}`, '⛽', 2500);
+                    DynamicIsland.showStatus(`Predefinito: ${fuel.toUpperCase()}`, fuel === 'elettrico' ? '⚡' : '⛽', 2500);
                 });
             }
 
@@ -1295,23 +1320,41 @@ const App = {
             // 4. Disegna percorso blu sulla mappa
             FuelMap.drawRoute(route.geometry);
 
-            // 5. Cerca distributori lungo il buffer del tracciato secondo la preferenza (Autostrada / Risparmio)
-            btnCalc.innerHTML = '<span>⛽ Cerco le pompe lungo la tratta...</span>';
-            const fuelRes = await API.getDistributoriSuPercorso(
-                route.geometry,
-                carburante,
-                preferenza,
-                autonomiaKm,
-                includiChiusi
-            );
-            const stations = fuelRes.distributori;
+            // 5. Cerca distributori o colonnine EV lungo il buffer del tracciato
+            const isEvRoute = carburante === 'elettrico';
+            btnCalc.innerHTML = isEvRoute
+                ? '<span>⚡ Cerco le colonnine EV lungo la tratta...</span>'
+                : '<span>⛽ Cerco le pompe lungo la tratta...</span>';
+
+            let stations = [];
+            if (isEvRoute) {
+                const evRes = await API.getColonnineSuPercorso(
+                    route.geometry,
+                    preferenza,
+                    autonomiaKm,
+                    includiChiusi,
+                    this.activeFilters.soloEconomico ? 50 : null
+                );
+                stations = (Array.isArray(evRes?.colonnine) ? evRes.colonnine : []).map((c) => ({ ...c, tipo: 'ev' }));
+            } else {
+                const fuelRes = await API.getDistributoriSuPercorso(
+                    route.geometry,
+                    carburante,
+                    preferenza,
+                    autonomiaKm,
+                    includiChiusi
+                );
+                stations = Array.isArray(fuelRes?.distributori) ? fuelRes.distributori : [];
+            }
 
             if (!stations || stations.length === 0) {
-                this.showToast('Nessun distributore aperto trovato direttamente sul tracciato');
+                this.showToast(isEvRoute
+                    ? 'Nessuna colonnina EV trovata direttamente sul tracciato'
+                    : 'Nessun distributore aperto trovato direttamente sul tracciato');
                 return;
             }
 
-            // Attiva la modalità percorso (garantisce che escano SOLO le pompe del percorso)
+            // Attiva la modalità percorso (garantisce che escano SOLO le stazioni del percorso)
             this.isRouteModeActive = true;
 
             const distTotKm = route.distance / 1000;
@@ -1343,31 +1386,33 @@ const App = {
                 distTotKm <= autonomiaKm || (complete && refillAutonomiaKm !== null);
             FuelMap.drawRefuelZones(route.geometry.coordinates, cumDist, safeWindows);
 
+            const unitIcon = isEvRoute ? '⚡' : '⛽';
+            const stopWordPlural = isEvRoute ? 'colonnine' : 'pompe';
             if (distTotKm > autonomiaKm) {
                 if (carburante === 'tutte') {
                     this.showToast('Per suggerire le soste in base all’autonomia, scegli il carburante del veicolo.');
                 } else if (refillAutonomiaKm === null && pitStops.length) {
                     const reserveWarning = pitStops[0].inSafeZone
                         ? ''
-                        : ' La pompa è vicina al limite dell’autonomia.';
-                    this.showToast(`⛽ Prima sosta al km ${pitStops[0].progressioneKm.toFixed(0)}.${reserveWarning} Inserisci l’autonomia prevista dopo il rabbocco per stimare le altre.`);
+                        : ` La ${isEvRoute ? 'colonnina' : 'pompa'} è vicina al limite dell’autonomia.`;
+                    this.showToast(`${unitIcon} Prima sosta al km ${pitStops[0].progressioneKm.toFixed(0)}.${reserveWarning} Inserisci l’autonomia prevista dopo ${isEvRoute ? 'la ricarica' : 'il rabbocco'} per stimare le altre.`);
                 } else if (complete) {
                     const reserveWarning = pitStops.some((stop) => !stop.inSafeZone)
-                        ? ' Almeno una pompa è vicina al limite dell’autonomia.'
+                        ? ` Almeno una ${isEvRoute ? 'colonnina' : 'pompa'} è vicina al limite dell’autonomia.`
                         : '';
-                    this.showToast(`⛽ Servono ${pitStops.length} soste per ${distTotKm.toFixed(0)} km. Le trovi numerate sulla mappa.${reserveWarning}`);
+                    this.showToast(`${unitIcon} Servono ${pitStops.length} soste per ${distTotKm.toFixed(0)} km. Le trovi numerate sulla mappa.${reserveWarning}`);
                 } else if (pitStops.length) {
-                    this.showToast(`⚠️ Ho trovato ${pitStops.length} soste, ma non pompe entro autonomia per gli ultimi ${remainingDistanceKm.toFixed(0)} km.`);
+                    this.showToast(`⚠️ Ho trovato ${pitStops.length} soste, ma non ${stopWordPlural} entro autonomia per gli ultimi ${remainingDistanceKm.toFixed(0)} km.`);
                 } else {
-                    this.showToast(`⚠️ Autonomia insufficiente: non ho trovato pompe entro ${autonomiaKm} km dalla partenza.`);
+                    this.showToast(`⚠️ Autonomia insufficiente: non ho trovato ${stopWordPlural} entro ${autonomiaKm} km dalla partenza.`);
                 }
             } else {
-                this.showToast(`🟢 Autonomia sufficiente (${autonomiaKm} km su ${distTotKm.toFixed(0)} km). ${stations.length} pompe sul tragitto (~${mins} min)!`);
+                this.showToast(`🟢 Autonomia sufficiente (${autonomiaKm} km su ${distTotKm.toFixed(0)} km). ${stations.length} ${stopWordPlural} sul tragitto (~${mins} min)!`);
             }
 
-            // Trova anche la pompa in assoluto più conveniente dell'intero viaggio
+            // Trova anche la stazione più conveniente (prezzo minimo per carburanti, potenza max per EV)
             const routePrice = (station) => {
-                if (carburante !== 'tutte') {
+                if (carburante !== 'tutte' && !isEvRoute) {
                     const price = Number.parseFloat(station[`prezzo_${carburante}`]);
                     return Number.isFinite(price) && price > 0 ? price : Infinity;
                 }
@@ -1375,8 +1420,17 @@ const App = {
             };
 
             let minPrice = Infinity;
+            let maxPowerKw = -1;
             let cheapestStation = null;
-            if (carburante !== 'tutte') {
+            if (isEvRoute) {
+                stations.forEach((c) => {
+                    const kw = Number(c.potenza_max_kw) || 0;
+                    if (kw > maxPowerKw) {
+                        maxPowerKw = kw;
+                        cheapestStation = c;
+                    }
+                });
+            } else if (carburante !== 'tutte') {
                 stations.forEach(d => {
                     const p = routePrice(d);
                     if (p < minPrice) {
@@ -1387,11 +1441,11 @@ const App = {
             }
 
             const cheapestId = cheapestStation ? cheapestStation.id : null;
-            this.cheapestStationId = cheapestId;
+            this.cheapestStationId = isEvRoute ? null : cheapestId;
 
-            // 7. Mostra ESCLUSIVAMENTE le pompe sul percorso con indicatori sosta/corona
+            // 7. Mostra ESCLUSIVAMENTE le stazioni sul percorso con indicatori sosta/corona
             let displayStations = stations;
-            if (this.activeFilters.soloEconomico) {
+            if (this.activeFilters.soloEconomico && !isEvRoute) {
                 if (carburante === 'tutte') {
                     const averagesByFuel = {};
                     ['benzina', 'diesel', 'gpl', 'metano'].forEach((fuel) => {
@@ -1432,7 +1486,7 @@ const App = {
 
             FuelMap.renderDistributori(
                 displayStations,
-                cheapestId,
+                isEvRoute ? null : cheapestId,
                 carburante === 'tutte' ? null : carburante
             );
 
@@ -1446,17 +1500,19 @@ const App = {
                     pitStops[0].progressioneKm,
                     this.currentPitStopsCountKnown ? pitStops.length : null
                 );
+            } else if (isEvRoute) {
+                DynamicIsland.showStatus(`${displayStations.length} colonnine EV sul percorso`, '⚡', 5000);
             } else if (cheapestStation) {
                 DynamicIsland.showDeal(cheapestStation, `Al km ${Math.round(cheapestStation.progressioneKm || 0)}`, true);
             } else if (carburante === 'tutte') {
                 DynamicIsland.showStatus(`${displayStations.length} pompe sul percorso`, '⛽', 5000);
             }
 
-            // 8. Apri subito la sosta consigliata se necessaria per autonomia, oppure la più economica
+            // 8. Apri subito la sosta consigliata se necessaria per autonomia, oppure la più economica/veloce
             const bestToOpen = pitStops[0] || cheapestStation || stations[0];
             if (bestToOpen) {
                 setTimeout(() => {
-                    this.openSheet(bestToOpen, bestToOpen.id === cheapestId);
+                    this.openSheet(bestToOpen, !isEvRoute && bestToOpen.id === cheapestId);
                 }, 700);
             }
 
@@ -1532,6 +1588,11 @@ const App = {
                 furthestCandidateKm - Number(station.progressioneKm) <= priceToleranceKm
             );
             preferredCandidates.sort((first, second) => {
+                if (fuel === 'elettrico') {
+                    const powerDiff = (Number(second.potenza_max_kw) || 0) - (Number(first.potenza_max_kw) || 0);
+                    if (powerDiff !== 0) return powerDiff;
+                    return second.progressioneKm - first.progressioneKm;
+                }
                 const priceDifference = stationPrice(first) - stationPrice(second);
                 if (priceDifference !== 0) return priceDifference;
                 return second.progressioneKm - first.progressioneKm;
@@ -1725,9 +1786,38 @@ const App = {
         }, 500);
     },
 
-    // --- Carica distributori ---
+    // --- Carica distributori o colonnine EV ---
     async loadDistributori(lat, lon, raggio = 10000) {
         try {
+            if (this.activeFilters.carburante === 'elettrico') {
+                const data = await API.getColonnineVicine(lat, lon, raggio, {
+                    soloAperti: !this.activeFilters.mostraChiusi,
+                    minKw: this.activeFilters.soloEconomico ? 50 : null,
+                    q: this.activeFilters.q
+                });
+                const chargers = (Array.isArray(data?.colonnine) ? data.colonnine : [])
+                    .map((c) => ({ ...c, tipo: 'ev' }));
+
+                this.cheapestStationId = null;
+                this.currentAveragePrice = null;
+                this.averagePricesByFuel = {};
+
+                FuelMap.renderDistributori(chargers, null, 'elettrico');
+
+                const n = chargers.length;
+                if (data?.offline) {
+                    this.updatePill(`📡 Offline — ${n} colonnin${n === 1 ? 'a' : 'e'} EV in cache`, false);
+                } else {
+                    this.updatePill(`${n} colonnin${n === 1 ? 'a' : 'e'} EV nell'area visibile`, false);
+                }
+
+                setTimeout(() => {
+                    const statusPill = document.getElementById('statusPill');
+                    if (statusPill) statusPill.classList.add('hidden');
+                }, 3000);
+                return;
+            }
+
             const data = await API.getDistributoriVicini(lat, lon, raggio, this.activeFilters);
             const stations = Array.isArray(data?.distributori) ? data.distributori : [];
 
@@ -1821,20 +1911,37 @@ const App = {
 
     // --- Bottom Sheet ---
     openSheet(d, isCheapest = false) {
+        const isEv = d.tipo === 'ev' || (Array.isArray(d.connettori) && !d.bandiera);
+        if (isEv && d.tipo !== 'ev') {
+            d = { ...d, tipo: 'ev' };
+        }
         this.currentDistributore = d;
         const sheet = document.getElementById('bottomSheet');
         const overlay = document.getElementById('sheetOverlay');
 
-        // Brand e Nome
-        const bandiera = d.bandiera || 'Indipendente';
+        // Brand / Operatore e Nome
+        const bandiera = isEv ? (d.operatore || 'Operatore EV') : (d.bandiera || 'Indipendente');
         const autostradaBadge = d.autostradale ? ' • 🛣️ In Autostrada' : '';
-        document.getElementById('sheetBrandTag').textContent = `⛽ ${bandiera}${autostradaBadge}`;
+        document.getElementById('sheetBrandTag').textContent = isEv
+            ? `⚡ ${bandiera}${autostradaBadge}`
+            : `⛽ ${bandiera}${autostradaBadge}`;
         document.getElementById('sheetNome').textContent = d.nome || bandiera;
         document.getElementById('sheetIndirizzo').textContent = d.indirizzo ? `${d.indirizzo}, ${d.comune || ''}` : (d.comune || '');
 
-        // Badge Miglior Prezzo (Corona)
+        // Badge Miglior Prezzo (Corona) o Fascia Potenza EV
         const cheapestBadge = document.getElementById('sheetCheapestBadge');
-        if (isCheapest || d.id === this.cheapestStationId) {
+        if (isEv) {
+            const maxKw = Number(d.potenza_max_kw) || 0;
+            if (maxKw >= 150) {
+                cheapestBadge.textContent = '⚡ Ultra-Fast HPC';
+                cheapestBadge.classList.remove('hidden');
+            } else if (maxKw >= 50) {
+                cheapestBadge.textContent = '⚡ Ricarica Fast';
+                cheapestBadge.classList.remove('hidden');
+            } else {
+                cheapestBadge.classList.add('hidden');
+            }
+        } else if (isCheapest || d.id === this.cheapestStationId) {
             cheapestBadge.textContent = this.isRouteModeActive ? '👑 Più Economica del Viaggio' : '👑 Miglior Prezzo';
             cheapestBadge.classList.remove('hidden');
         } else {
@@ -1900,7 +2007,7 @@ const App = {
         // Stato Tasto Preferiti Salva
         const btnFav = document.getElementById('btnFavoriteStation');
         if (btnFav) {
-            const isFav = this.isFavorite(d.id);
+            const isFav = this.isFavorite(d.id, isEv ? 'ev' : 'fuel');
             btnFav.classList.toggle('active', isFav);
             const spanText = btnFav.querySelector('span');
             if (spanText) spanText.textContent = isFav ? 'Salvato' : 'Salva';
@@ -1909,29 +2016,64 @@ const App = {
         // Badge stato
         const badge = document.getElementById('sheetBadge');
         const stato = d.stato || 'sconosciuto';
-        badge.textContent = stato;
+        badge.textContent = isEv
+            ? (stato === 'aperto' ? 'Funzionante' : (stato === 'chiuso' ? 'Guasta' : 'Sconosciuto'))
+            : stato;
         badge.className = `sheet-badge ${stato}`;
 
-        // Griglia carburanti fintech con Trend
-        this.renderFuelGrid(d);
+        // Griglia carburanti o connettori EV
+        const fuelGridEl = document.getElementById('fuelGrid');
+        const fuelSection = fuelGridEl?.closest('.sheet-section');
+        const fuelSectionTitle = fuelSection?.querySelector('.sheet-section-title');
+        const fuelSectionSub = fuelSection?.querySelector('.section-subtitle');
+        const chartSection = document.getElementById('chartSection');
+        const savingsSection = document.getElementById('savingsSection');
+        const queueTitle = document.getElementById('queueIndicator')?.closest('.sheet-section')?.querySelector('.sheet-section-title');
+        const btnApertoSpan = document.querySelector('.segment-btn[data-val="aperto"] span:last-child');
+        const btnChiusoSpan = document.querySelector('.segment-btn[data-val="chiuso"] span:last-child');
+        const attachSpan = document.querySelector('#btnTriggerPhoto span');
 
-        // Rendering Grafico Andamento Settimanale
-        this.renderWeeklyChart(d);
+        document.querySelectorAll('.tag-chip[data-group="pompa"]').forEach((chip) => {
+            chip.classList.toggle('hidden', isEv);
+        });
+        if (queueTitle) queueTitle.textContent = isEv ? 'Attesa alle Colonnine' : 'Attesa alle Pompe';
+        if (btnApertoSpan) btnApertoSpan.textContent = isEv ? 'Funzionante' : 'È Aperto';
+        if (btnChiusoSpan) btnChiusoSpan.textContent = isEv ? 'Guasta' : 'È Chiuso';
+        if (attachSpan) attachSpan.textContent = isEv ? 'Allega foto colonnina' : 'Allega foto cartello o pompe';
 
-        // Calcola e aggiorna il risparmio sul pieno
-        this.updateSavingsBadge();
+        if (isEv) {
+            if (fuelSectionTitle) fuelSectionTitle.textContent = 'Connettori & Potenza';
+            if (fuelSectionSub) {
+                const preseCount = d.punti_ricarica || (Array.isArray(d.connettori)
+                    ? d.connettori.reduce((acc, c) => acc + (Number(c.count ?? c.quantita) || 1), 0)
+                    : 1);
+                const orarioSuffix = d.orario_apertura ? ` • ${d.orario_apertura}` : '';
+                fuelSectionSub.textContent = `${preseCount} ${preseCount === 1 ? 'punto ricarica' : 'punti ricarica'}${orarioSuffix}`;
+            }
+            if (chartSection) chartSection.classList.add('hidden');
+            if (savingsSection) savingsSection.classList.add('hidden');
+            this.renderEvConnectors(d);
+        } else {
+            if (fuelSectionTitle) fuelSectionTitle.textContent = 'Prezzi & Disponibilità';
+            if (fuelSectionSub) fuelSectionSub.textContent = 'Aggiornati oggi';
+            if (chartSection) chartSection.classList.remove('hidden');
+            this.renderFuelGrid(d);
+            this.renderWeeklyChart(d);
+            this.updateSavingsBadge();
+        }
 
         // Indicatore coda a barre
         this.renderQueue(d.livello_coda || 0);
 
-        // Visualizzazione Foto (Utente se c'è, altrimenti Brand con fallback offline sicuro)
+        // Visualizzazione Foto (Utente se c'è, altrimenti Brand / EV default con fallback sicuro)
         const photoSection = document.getElementById('photoSection');
         const imgPhoto = document.getElementById('imgStationPhoto');
         const badgePhoto = document.querySelector('.photo-badge');
+        const fallbackSvg = isEv ? '/ev-default.svg' : '/station-default.svg';
 
         imgPhoto.onerror = () => {
-            if (!imgPhoto.src.endsWith('/station-default.svg')) {
-                imgPhoto.src = '/station-default.svg';
+            if (!imgPhoto.src.endsWith(fallbackSvg)) {
+                imgPhoto.src = fallbackSvg;
             }
         };
 
@@ -1939,6 +2081,10 @@ const App = {
             imgPhoto.src = d.ultima_foto;
             badgePhoto.textContent = '📸 Foto verificata community';
             badgePhoto.style.background = 'rgba(5, 150, 105, 0.85)';
+        } else if (isEv) {
+            imgPhoto.src = '/ev-default.svg';
+            badgePhoto.textContent = `⚡ Colonnina ${bandiera}`;
+            badgePhoto.style.background = 'rgba(6, 95, 70, 0.85)';
         } else {
             imgPhoto.src = getBrandPhoto(d.bandiera);
             badgePhoto.textContent = `🏢 Stazione ${bandiera}`;
@@ -2011,6 +2157,53 @@ const App = {
                         <span class="fuel-avail-badge ${dispoClass}">${dispoText}</span>
                     </div>
                     <div class="fuel-price-large">${prezzoFormatted}</div>
+                </div>
+            `;
+        }).join('');
+    },
+
+    renderEvConnectors(d) {
+        const grid = document.getElementById('fuelGrid');
+        if (!grid) return;
+
+        const rawConnectors = Array.isArray(d.connettori) && d.connettori.length > 0
+            ? d.connettori
+            : [{
+                tipo: 'Presa EV',
+                kw: d.potenza_max_kw || null,
+                corrente: Number(d.potenza_max_kw) >= 50 ? 'DC' : 'AC',
+                count: d.punti_ricarica || 1
+            }];
+
+        const isClosed = d.stato === 'chiuso';
+        grid.innerHTML = rawConnectors.map((c) => {
+            const kw = Number(c.kw ?? c.potenza_kw);
+            const hasKw = Number.isFinite(kw) && kw > 0;
+            const qty = Number(c.count ?? c.quantita) || 1;
+            const corrente = c.corrente
+                ? String(c.corrente).toUpperCase()
+                : (hasKw && kw >= 50 ? 'DC' : 'AC');
+            const label = this.escapeHtml(c.tipo || 'Connettore EV');
+            const tierBadge = hasKw
+                ? (kw >= 150 ? 'Ultra-Fast' : (kw >= 50 ? 'Fast DC' : 'Standard AC'))
+                : 'Standard';
+            const badgeClass = isClosed ? 'avail-no' : 'avail-ok';
+            const badgeText = isClosed ? 'Non attiva' : `${qty}x ${tierBadge}`;
+            const powerText = hasKw
+                ? `${Math.round(kw)}<small> kW</small>`
+                : '<span class="price-unreported">Potenza n.d.</span>';
+
+            return `
+                <div class="fuel-card-modern ${!hasKw ? 'fuel-no-price' : ''}">
+                    <div class="fuel-card-top">
+                        <div class="fuel-name-row">
+                            <span class="fuel-indicator-dot dot-elettrico"></span>
+                            <span>${label}</span>
+                        </div>
+                        <span class="fuel-avail-badge ${badgeClass}">${badgeText}</span>
+                    </div>
+                    <div class="fuel-price-large">${powerText}</div>
+                    <div class="ev-connector-meta">Corrente ${this.escapeHtml(corrente)}</div>
                 </div>
             `;
         }).join('');
@@ -2196,21 +2389,41 @@ const App = {
         if (!this.currentDistributore) return;
 
         const d = this.currentDistributore;
-        const bandiera = d.bandiera || 'Distributore';
-        const infoPrezzi = [
-            d.prezzo_benzina ? `Benzina: € ${parseFloat(d.prezzo_benzina).toFixed(3)}` : '',
-            d.prezzo_diesel  ? `Diesel: € ${parseFloat(d.prezzo_diesel).toFixed(3)}` : '',
-            d.prezzo_gpl     ? `GPL: € ${parseFloat(d.prezzo_gpl).toFixed(3)}` : '',
-            d.prezzo_metano  ? `Metano: € ${parseFloat(d.prezzo_metano).toFixed(3)}` : ''
-        ].filter(Boolean).join(' | ');
-
+        const isEv = d.tipo === 'ev';
+        const bandiera = isEv ? (d.operatore || 'Operatore EV') : (d.bandiera || 'Distributore');
         const nomeLabel = d.nome && d.nome !== bandiera ? ` (${d.nome})` : '';
-        const shareUrl = `https://fuel-map-it.onrender.com/?station=${encodeURIComponent(d.id)}`;
-        const shareData = {
-            title: `${bandiera} — Prezzi Carburante su Fuel Map Italia`,
-            text: `⛽ ${bandiera}${nomeLabel}\n📍 ${d.indirizzo || d.comune || 'Italia'}\n💰 ${infoPrezzi || 'Prezzi aggiornati oggi'}\nApri la scheda e naviga con Fuel Map Italia:`,
-            url: shareUrl
-        };
+
+        let shareData;
+        if (isEv) {
+            const kwText = d.potenza_max_kw ? `${Math.round(d.potenza_max_kw)} kW max` : 'Ricarica EV';
+            const connectorsText = Array.isArray(d.connettori) && d.connettori.length
+                ? d.connettori.map(c => {
+                    const qty = c.count ?? c.quantita ?? 1;
+                    const kw = c.kw ?? c.potenza_kw;
+                    return `${qty}x ${c.tipo}${kw ? ` (${Math.round(kw)} kW)` : ''}`;
+                }).join(', ')
+                : kwText;
+            const shareUrl = `https://fuel-map-it.onrender.com/?ev=${encodeURIComponent(d.id)}`;
+            shareData = {
+                title: `${bandiera} — Colonnina EV su Fuel Map Italia`,
+                text: `⚡ ${bandiera}${nomeLabel}\n📍 ${d.indirizzo || d.comune || 'Italia'}\n🔌 ${connectorsText}\nApri la scheda e naviga con Fuel Map Italia:`,
+                url: shareUrl
+            };
+        } else {
+            const infoPrezzi = [
+                d.prezzo_benzina ? `Benzina: € ${parseFloat(d.prezzo_benzina).toFixed(3)}` : '',
+                d.prezzo_diesel  ? `Diesel: € ${parseFloat(d.prezzo_diesel).toFixed(3)}` : '',
+                d.prezzo_gpl     ? `GPL: € ${parseFloat(d.prezzo_gpl).toFixed(3)}` : '',
+                d.prezzo_metano  ? `Metano: € ${parseFloat(d.prezzo_metano).toFixed(3)}` : ''
+            ].filter(Boolean).join(' | ');
+
+            const shareUrl = `https://fuel-map-it.onrender.com/?station=${encodeURIComponent(d.id)}`;
+            shareData = {
+                title: `${bandiera} — Prezzi Carburante su Fuel Map Italia`,
+                text: `⛽ ${bandiera}${nomeLabel}\n📍 ${d.indirizzo || d.comune || 'Italia'}\n💰 ${infoPrezzi || 'Prezzi aggiornati oggi'}\nApri la scheda e naviga con Fuel Map Italia:`,
+                url: shareUrl
+            };
+        }
 
         if (navigator.share) {
             try {
@@ -2310,13 +2523,23 @@ const App = {
             if (this.currentReportState.benzina_esaurita) dettagli.benzina_esaurita = true;
             if (this.currentReportState.diesel_esaurito) dettagli.diesel_esaurito = true;
 
-            const res = await API.inviaSegnalazione({
-                distributore_id: this.currentDistributore.id,
-                tipo_segnalazione: tipoSegnalazione,
-                dettagli,
-                lat_utente: FuelMap.userLat,
-                lon_utente: FuelMap.userLon
-            }, this.selectedPhotoFile);
+            if (this.currentDistributore.tipo === 'ev') {
+                await API.inviaSegnalazioneColonnina({
+                    colonnina_id: this.currentDistributore.id,
+                    tipo_segnalazione: tipoSegnalazione === 'carburante_esaurito' ? 'stato' : tipoSegnalazione,
+                    dettagli,
+                    lat_utente: FuelMap.userLat,
+                    lon_utente: FuelMap.userLon
+                }, this.selectedPhotoFile);
+            } else {
+                await API.inviaSegnalazione({
+                    distributore_id: this.currentDistributore.id,
+                    tipo_segnalazione: tipoSegnalazione,
+                    dettagli,
+                    lat_utente: FuelMap.userLat,
+                    lon_utente: FuelMap.userLon
+                }, this.selectedPhotoFile);
+            }
 
             // Vibrazione aptica su cellulare se supportata
             if (navigator.vibrate) navigator.vibrate([40, 60, 40]);
@@ -2555,17 +2778,25 @@ const App = {
         }
     },
 
-    async openStationById(stationId) {
+    async openStationById(stationId, tipo = 'fuel') {
         try {
-            const d = await API.getDistributore(stationId);
-            if (d) {
+            const isEv = tipo === 'ev';
+            const raw = isEv
+                ? await API.getColonnina(stationId)
+                : await API.getDistributore(stationId);
+            if (raw) {
+                const d = isEv ? { ...raw, tipo: 'ev' } : raw;
+                if (isEv) {
+                    this.activeFilters.carburante = 'elettrico';
+                    this.syncFilterControls({ syncRouteFuel: true });
+                }
                 this.currentLat = d.lat;
                 this.currentLon = d.lon;
                 FuelMap.flyTo(d.lat, d.lon, 16);
                 if (!this.isRouteModeActive) {
                     this.loadDistributori(d.lat, d.lon);
                 }
-                this.openSheet(d, d.id === this.cheapestStationId);
+                this.openSheet(d, !isEv && d.id === this.cheapestStationId);
             }
         } catch (err) {
             console.warn('Impossibile aprire stazione da notifica/link:', err);
@@ -2604,24 +2835,35 @@ const App = {
         }
     },
 
-    isFavorite(id) {
+    isFavorite(id, tipo = 'fuel') {
         if (!id) return false;
-        return this.favorites.some(f => String(f.id) === String(id));
+        const targetType = tipo === 'ev' ? 'ev' : 'fuel';
+        return this.favorites.some((f) => {
+            const favType = f.tipo === 'ev' ? 'ev' : 'fuel';
+            return String(f.id) === String(id) && favType === targetType;
+        });
     },
 
     toggleFavoriteCurrentStation() {
         if (!this.currentDistributore) return;
         const d = this.currentDistributore;
-        const exists = this.isFavorite(d.id);
+        const tipo = d.tipo === 'ev' ? 'ev' : 'fuel';
+        const exists = this.isFavorite(d.id, tipo);
 
         if (exists) {
-            this.favorites = this.favorites.filter(f => String(f.id) !== String(d.id));
-            this.showToast('Distributore rimosso dai preferiti');
+            this.favorites = this.favorites.filter((f) => {
+                const favType = f.tipo === 'ev' ? 'ev' : 'fuel';
+                return !(String(f.id) === String(d.id) && favType === tipo);
+            });
+            this.showToast(tipo === 'ev' ? 'Colonnina EV rimossa dai preferiti' : 'Distributore rimosso dai preferiti');
         } else {
             this.favorites.unshift({
                 id: d.id,
-                nome: d.nome || d.bandiera || 'Distributore',
+                tipo,
+                nome: d.nome || (tipo === 'ev' ? d.operatore : d.bandiera) || (tipo === 'ev' ? 'Colonnina EV' : 'Distributore'),
                 bandiera: d.bandiera,
+                operatore: d.operatore,
+                potenza_max_kw: d.potenza_max_kw,
                 indirizzo: d.indirizzo ? `${d.indirizzo}, ${d.comune || ''}` : (d.comune || ''),
                 lat: d.lat,
                 lon: d.lon,
@@ -2660,13 +2902,14 @@ const App = {
             container.innerHTML = `
                 <div class="fav-empty-state">
                     <span class="fav-empty-icon">⭐</span>
-                    <span class="fav-empty-text">Non hai ancora salvato distributori.<br>Tocca <b>Salva</b> nella scheda di una pompa per ritrovarla subito qui!</span>
+                    <span class="fav-empty-text">Non hai ancora salvato distributori o colonnine EV.<br>Tocca <b>Salva</b> nella scheda per ritrovarli subito qui!</span>
                 </div>
             `;
             return;
         }
 
         container.innerHTML = this.favorites.map(f => {
+            const favType = f.tipo === 'ev' ? 'ev' : 'fuel';
             let distText = '';
             if (FuelMap.userLat && FuelMap.userLon) {
                 const uPos = L.latLng(FuelMap.userLat, FuelMap.userLon);
@@ -2675,36 +2918,47 @@ const App = {
                 distText = dM < 1000 ? ` • 📍 ${Math.round(dM)}m` : ` • 📍 ${(dM / 1000).toFixed(1)}km`;
             }
 
-            const pBenz = f.prezzo_benzina ? `B: €${parseFloat(f.prezzo_benzina).toFixed(3)}` : '';
-            const pDies = f.prezzo_diesel ? `D: €${parseFloat(f.prezzo_diesel).toFixed(3)}` : '';
-            const prices = [pBenz, pDies].filter(Boolean).join(' | ') || 'Prezzi al distributore';
+            let badgeSummary = 'Prezzi al distributore';
+            if (favType === 'ev') {
+                const kw = Number(f.potenza_max_kw);
+                badgeSummary = Number.isFinite(kw) && kw > 0
+                    ? `⚡ ${Math.round(kw)} kW`
+                    : (f.operatore || 'Ricarica EV');
+            } else {
+                const pBenz = f.prezzo_benzina ? `B: €${parseFloat(f.prezzo_benzina).toFixed(3)}` : '';
+                const pDies = f.prezzo_diesel ? `D: €${parseFloat(f.prezzo_diesel).toFixed(3)}` : '';
+                badgeSummary = [pBenz, pDies].filter(Boolean).join(' | ') || 'Prezzi al distributore';
+            }
 
             const safeId = this.escapeHtml(f.id);
+            const safeType = this.escapeHtml(favType);
             const safeNome = this.escapeHtml(f.nome);
             const safeIndirizzo = this.escapeHtml(f.indirizzo || 'Italia');
-            const safePrices = this.escapeHtml(prices);
+            const safeBadge = this.escapeHtml(badgeSummary);
+            const icon = favType === 'ev' ? '⚡' : '⛽';
 
             return `
-                <div class="fav-card" data-id="${safeId}">
-                    <div class="fav-info-col" data-id="${safeId}">
-                        <span class="fav-title">⛽ ${safeNome}${f.autostradale ? ' • 🛣️' : ''}</span>
+                <div class="fav-card" data-id="${safeId}" data-tipo="${safeType}">
+                    <div class="fav-info-col" data-id="${safeId}" data-tipo="${safeType}">
+                        <span class="fav-title">${icon} ${safeNome}${f.autostradale ? ' • 🛣️' : ''}</span>
                         <span class="fav-sub">${safeIndirizzo}${distText}</span>
                     </div>
                     <div class="fav-actions-col">
-                        <span class="fav-price-badge" data-id="${safeId}">${safePrices}</span>
-                        <button type="button" class="btn-remove-fav" data-id="${safeId}" title="Rimuovi dai preferiti">✕</button>
+                        <span class="fav-price-badge" data-id="${safeId}">${safeBadge}</span>
+                        <button type="button" class="btn-remove-fav" data-id="${safeId}" data-tipo="${safeType}" title="Rimuovi dai preferiti">✕</button>
                     </div>
                 </div>
             `;
         }).join('');
 
-        // Event listener click sulle card per aprire il distributore
+        // Event listener click sulle card per aprire il distributore o la colonnina
         container.querySelectorAll('.fav-card').forEach(card => {
             card.addEventListener('click', (e) => {
                 if (e.target.closest('.btn-remove-fav')) return;
                 const id = card.dataset.id;
+                const tipo = card.dataset.tipo === 'ev' ? 'ev' : 'fuel';
                 document.getElementById('favoritesModalCard').classList.add('hidden');
-                this.openStationById(id);
+                this.openStationById(id, tipo);
             });
         });
 
@@ -2713,11 +2967,16 @@ const App = {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 const id = btn.dataset.id;
-                this.favorites = this.favorites.filter(f => String(f.id) !== String(id));
+                const tipo = btn.dataset.tipo === 'ev' ? 'ev' : 'fuel';
+                this.favorites = this.favorites.filter((f) => {
+                    const favType = f.tipo === 'ev' ? 'ev' : 'fuel';
+                    return !(String(f.id) === String(id) && favType === tipo);
+                });
                 this.saveFavorites();
                 this.renderFavoritesList();
                 // Se la stazione rimossa è quella aperta nel sheet, aggiorna il tasto
-                if (this.currentDistributore && String(this.currentDistributore.id) === String(id)) {
+                const currentType = this.currentDistributore?.tipo === 'ev' ? 'ev' : 'fuel';
+                if (this.currentDistributore && String(this.currentDistributore.id) === String(id) && currentType === tipo) {
                     const btnFav = document.getElementById('btnFavoriteStation');
                     if (btnFav) {
                         btnFav.classList.remove('active');

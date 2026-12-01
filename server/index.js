@@ -9,6 +9,7 @@ const path = require('path');
 require('dotenv').config();
 
 const distributoriRoutes = require('./routes/distributori');
+const colonnineRoutes = require('./routes/colonnine');
 const segnalazioniRoutes = require('./routes/segnalazioni');
 const { initScheduler } = require('./cron/scheduler');
 
@@ -113,6 +114,7 @@ app.use(express.static(path.join(__dirname, '..', 'public'), {
 
 // Rotte API
 app.use('/api/distributori', distributoriRoutes);
+app.use('/api/colonnine', colonnineRoutes);
 app.use('/api/segnalazioni', segnalazioniRoutes);
 
 // Health check
